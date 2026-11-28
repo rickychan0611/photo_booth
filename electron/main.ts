@@ -2839,7 +2839,7 @@ async function performCloudDownload(): Promise<CloudSyncStatus> {
   try {
     const remote = await fetchCloudSnapshot(local);
     if (!remote) {
-      return publishCloudSyncStatus({ state: 'error', message: 'No cloud profile found. Use Upload to cloud on the source computer first.' });
+      return publishCloudSyncStatus({ state: 'error', message: `No cloud profile found for Event ID "${local.eventId.trim()}". Match the Supabase URL, Event ID, and booth secret with the source computer, and make sure Upload to cloud succeeded there. Git pull does not copy this computer's cloud connection settings.` });
     }
     const materialized = await applyCloudSnapshot(local, remote.payload);
     const cloudLibrary = await applyCloudPoseLibrary(local, remote.payload);

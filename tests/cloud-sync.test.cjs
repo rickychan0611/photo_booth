@@ -52,7 +52,10 @@ test('download applies cloud poses and deletions without uploading', async () =>
 
 test('missing cloud profile never uploads or replaces local data', async () => {
   const { context, calls } = harness({ fetchCloudSnapshot: async () => null });
-  assert.equal((await context.runCloudTransfer('download')).state, 'error');
+  const result = await context.runCloudTransfer('download');
+  assert.equal(result.state, 'error');
+  assert.match(result.message, /Event ID "event"/);
+  assert.match(result.message, /booth secret/);
   assert.equal(calls.some(c => ['push', 'replacePoses', 'writeSettings'].includes(c[0])), false);
 });
 
