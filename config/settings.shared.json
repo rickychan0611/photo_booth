@@ -533,9 +533,9 @@
     "logoPath": "project-asset:branding/idle-logo-1795747138759.png",
     "framePath": "",
     "styleVersion": 3,
-    "selectedTemplateId": "template-1795901588825",
+    "selectedTemplateId": "template-1796583603735",
     "selectedStyleId": "style1",
-    "selectedDesignId": "design-1795901596644",
+    "selectedDesignId": "design-1796583618290",
     "layouts": [
       {
         "id": "template-1782967906564",
@@ -3147,7 +3147,7 @@
           }
         ],
         "photosToTake": 2,
-        "active": true,
+        "active": false,
         "guestPreviewPath": "project-asset:templates/custom/template-1795901413728/guest-preview.png",
         "workflowDefaults": {
           "introMessage": "Let's take 1 picture!",
@@ -3234,7 +3234,7 @@
         },
         "printerName": "",
         "createdAt": "2026-11-28T21:30:13.727Z",
-        "updatedAt": "2026-11-28T21:33:50.142Z",
+        "updatedAt": "2026-12-06T18:59:19.134Z",
         "paperSize": "4x6"
       },
       {
@@ -3264,7 +3264,7 @@
           }
         ],
         "photosToTake": 2,
-        "active": true,
+        "active": false,
         "guestPreviewPath": "project-asset:templates/custom/template-1795901481461/guest-preview.png",
         "workflowDefaults": {
           "introMessage": "Let's take 1 picture!",
@@ -3351,7 +3351,7 @@
         },
         "printerName": "",
         "createdAt": "2026-11-28T21:31:21.461Z",
-        "updatedAt": "2026-11-28T21:31:34.020Z",
+        "updatedAt": "2026-12-06T18:59:21.029Z",
         "paperSize": "4x6"
       },
       {
@@ -3390,7 +3390,7 @@
           }
         ],
         "photosToTake": 3,
-        "active": true,
+        "active": false,
         "guestPreviewPath": "project-asset:templates/custom/template-1795901540698/guest-preview.png",
         "workflowDefaults": {
           "introMessage": "Let's take 1 picture!",
@@ -3495,7 +3495,7 @@
         },
         "printerName": "",
         "createdAt": "2026-11-28T21:32:20.698Z",
-        "updatedAt": "2026-11-28T21:32:33.272Z",
+        "updatedAt": "2026-12-06T18:59:22.364Z",
         "paperSize": "4x6"
       },
       {
@@ -3543,7 +3543,7 @@
           }
         ],
         "photosToTake": 4,
-        "active": true,
+        "active": false,
         "guestPreviewPath": "project-asset:templates/custom/template-1795901588825/guest-preview.png",
         "workflowDefaults": {
           "introMessage": "Let's take 1 picture!",
@@ -3666,8 +3666,269 @@
         },
         "printerName": "",
         "createdAt": "2026-11-28T21:33:08.825Z",
-        "updatedAt": "2026-11-28T21:33:20.912Z",
+        "updatedAt": "2026-12-06T18:59:23.779Z",
         "paperSize": "4x6"
+      },
+      {
+        "id": "template-1796583573665",
+        "name": "2 full body photos",
+        "orientation": "portrait",
+        "paperWidth": 600,
+        "paperHeight": 1800,
+        "photoWindows": [
+          {
+            "x": 63,
+            "y": 175,
+            "width": 474,
+            "height": 641,
+            "sourceIndex": 0,
+            "cropY": "center",
+            "rotation": 0
+          },
+          {
+            "x": 63,
+            "y": 861,
+            "width": 474,
+            "height": 641,
+            "sourceIndex": 1,
+            "cropY": "center",
+            "rotation": 0
+          }
+        ],
+        "photosToTake": 2,
+        "active": true,
+        "guestPreviewPath": "project-asset:templates/custom/template-1796583573665/guest-preview.png",
+        "workflowDefaults": {
+          "introMessage": "Let's take 1 picture!",
+          "introMs": 2000,
+          "printAutoSelectMs": 20000,
+          "thankYouMessage": "THANK YOU!",
+          "thankYouMs": 3000,
+          "screenCues": {
+            "intro": {
+              "id": "template-intro",
+              "label": "Intro screen voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Let's take pictures.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            },
+            "select": {
+              "id": "template-select",
+              "label": "Photo selection voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Please choose your favorite pictures to print.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            },
+            "thanks": {
+              "id": "template-thanks",
+              "label": "Finish screen voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Thank you. Please pick up your print.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            }
+          },
+          "shots": [
+            {
+              "message": "Pose challenge!",
+              "cameraBeforeMessageMs": 0,
+              "messageMs": 1000,
+              "cameraBeforeCountdownMs": 2000,
+              "audioCue": {
+                "id": "template-shot-0",
+                "label": "Picture 1 voice",
+                "mode": "host",
+                "channel": "voice",
+                "text": "Pose challenge!",
+                "filePath": "",
+                "loop": false,
+                "volume": 1,
+                "enabled": true,
+                "updatedAt": ""
+              }
+            },
+            {
+              "message": "Next one!",
+              "cameraBeforeMessageMs": 0,
+              "messageMs": 1000,
+              "cameraBeforeCountdownMs": 2000,
+              "audioCue": {
+                "id": "template-shot-1",
+                "label": "Picture 2 voice",
+                "mode": "host",
+                "channel": "voice",
+                "text": "Next one!",
+                "filePath": "",
+                "loop": false,
+                "volume": 1,
+                "enabled": true,
+                "updatedAt": ""
+              }
+            }
+          ]
+        },
+        "printerName": "",
+        "createdAt": "2026-12-06T18:59:33.665Z",
+        "updatedAt": "2026-12-06T19:09:52.669Z",
+        "paperSize": "2x6"
+      },
+      {
+        "id": "template-1796583603735",
+        "name": "3 half body photos",
+        "orientation": "portrait",
+        "paperWidth": 600,
+        "paperHeight": 1800,
+        "photoWindows": [
+          {
+            "x": 63,
+            "y": 178,
+            "width": 474,
+            "height": 308,
+            "sourceIndex": 0,
+            "cropY": "center",
+            "rotation": 0
+          },
+          {
+            "x": 63,
+            "y": 538,
+            "width": 474,
+            "height": 307,
+            "sourceIndex": 1,
+            "cropY": "center",
+            "rotation": 0
+          },
+          {
+            "x": 63,
+            "y": 897,
+            "width": 474,
+            "height": 308,
+            "sourceIndex": 2,
+            "cropY": "center",
+            "rotation": 0
+          }
+        ],
+        "photosToTake": 3,
+        "active": true,
+        "guestPreviewPath": "project-asset:templates/custom/template-1796583603735/guest-preview.png",
+        "workflowDefaults": {
+          "introMessage": "Let's take 1 picture!",
+          "introMs": 2000,
+          "printAutoSelectMs": 20000,
+          "thankYouMessage": "THANK YOU!",
+          "thankYouMs": 3000,
+          "screenCues": {
+            "intro": {
+              "id": "template-intro",
+              "label": "Intro screen voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Let's take pictures.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            },
+            "select": {
+              "id": "template-select",
+              "label": "Photo selection voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Please choose your favorite pictures to print.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            },
+            "thanks": {
+              "id": "template-thanks",
+              "label": "Finish screen voice",
+              "mode": "host",
+              "channel": "voice",
+              "text": "Thank you. Please pick up your print.",
+              "filePath": "",
+              "loop": false,
+              "volume": 1,
+              "enabled": true,
+              "updatedAt": ""
+            }
+          },
+          "shots": [
+            {
+              "message": "Pose challenge!",
+              "cameraBeforeMessageMs": 0,
+              "messageMs": 1000,
+              "cameraBeforeCountdownMs": 2000,
+              "audioCue": {
+                "id": "template-shot-0",
+                "label": "Picture 1 voice",
+                "mode": "host",
+                "channel": "voice",
+                "text": "Pose challenge!",
+                "filePath": "",
+                "loop": false,
+                "volume": 1,
+                "enabled": true,
+                "updatedAt": ""
+              }
+            },
+            {
+              "message": "Next one!",
+              "cameraBeforeMessageMs": 0,
+              "messageMs": 1000,
+              "cameraBeforeCountdownMs": 2000,
+              "audioCue": {
+                "id": "template-shot-1",
+                "label": "Picture 2 voice",
+                "mode": "host",
+                "channel": "voice",
+                "text": "Next one!",
+                "filePath": "",
+                "loop": false,
+                "volume": 1,
+                "enabled": true,
+                "updatedAt": ""
+              }
+            },
+            {
+              "message": "Looking good, now do this!",
+              "cameraBeforeMessageMs": 0,
+              "messageMs": 1400,
+              "cameraBeforeCountdownMs": 2000,
+              "audioCue": {
+                "id": "template-shot-2",
+                "label": "Picture 3 voice",
+                "mode": "host",
+                "channel": "voice",
+                "text": "Looking good, now do this!",
+                "filePath": "",
+                "loop": false,
+                "volume": 1,
+                "enabled": true,
+                "updatedAt": ""
+              }
+            }
+          ]
+        },
+        "printerName": "",
+        "createdAt": "2026-12-06T19:00:03.735Z",
+        "updatedAt": "2026-12-06T19:10:03.055Z",
+        "paperSize": "2x6"
       }
     ],
     "aiPresets": [
@@ -4528,6 +4789,36 @@
         "updatedAt": "2026-11-28T21:33:24.920Z",
         "styleId": "style1",
         "workflowOverrideEnabled": false
+      },
+      {
+        "id": "design-1796583589978",
+        "templateId": "template-1796583573665",
+        "name": "2 full body photos",
+        "previewPath": "project-asset:templates/custom/template-1796583573665/design-1796583589978-samantha_lo_photo_strip_revised_final_2/preview.png",
+        "framePath": "project-asset:templates/custom/template-1796583573665/design-1796583589978-samantha_lo_photo_strip_revised_final_2/frame.png",
+        "active": true,
+        "usesAi": false,
+        "aiPresetId": "",
+        "videoRecordingEnabled": true,
+        "createdAt": "2026-12-06T18:59:49.978Z",
+        "updatedAt": "2026-12-06T19:09:10.982Z",
+        "styleId": "style1",
+        "workflowOverrideEnabled": false
+      },
+      {
+        "id": "design-1796583618290",
+        "templateId": "template-1796583603735",
+        "name": "3 half body photos ",
+        "previewPath": "project-asset:templates/custom/template-1796583603735/design-1796583618290-samantha_lo_photo_strip_revised_final_/frame.png",
+        "framePath": "project-asset:templates/custom/template-1796583603735/design-1796583618290-samantha_lo_photo_strip_revised_final_/frame.png",
+        "active": true,
+        "usesAi": false,
+        "aiPresetId": "",
+        "videoRecordingEnabled": true,
+        "createdAt": "2026-12-06T19:00:18.290Z",
+        "updatedAt": "2026-12-06T19:01:46.020Z",
+        "styleId": "style1",
+        "workflowOverrideEnabled": false
       }
     ]
   },
@@ -4652,6 +4943,8 @@
     "template-1795901413728": "",
     "template-1795901481461": "",
     "template-1795901540698": "",
-    "template-1795901588825": ""
+    "template-1795901588825": "",
+    "template-1796583573665": "",
+    "template-1796583603735": ""
   }
 }

@@ -2109,7 +2109,7 @@ function GuestShell({
 function TemplateMini({ layout }: { layout: TemplateLayout }) {
   const normalized = normalizeTemplateLayoutForClient(layout);
   return (
-    <div className={`template-mini ${normalized.orientation}`} style={{ aspectRatio: `${normalized.paperWidth} / ${normalized.paperHeight}` }}>
+    <div className={`template-mini ${normalized.orientation}`} style={{ aspectRatio: `${normalized.paperWidth} / ${normalized.paperHeight}`, '--template-preview-ratio': normalized.paperWidth / normalized.paperHeight } as CSSProperties}>
       {normalized.photoWindows.map((slot, index) => (
         <span
           key={`${slot.x}-${slot.y}-${index}`}
@@ -2142,7 +2142,7 @@ function TemplateGuestPreview({ layout }: { layout: TemplateLayout }) {
 
   if (src) {
     return (
-      <div className={`template-guest-preview ${layout.orientation}`} style={{ aspectRatio: `${layout.paperWidth} / ${layout.paperHeight}` }}>
+      <div className={`template-guest-preview ${layout.orientation}`} style={{ aspectRatio: `${layout.paperWidth} / ${layout.paperHeight}`, '--template-preview-ratio': layout.paperWidth / layout.paperHeight } as CSSProperties}>
         <img src={src} alt={layout.name} />
       </div>
     );
