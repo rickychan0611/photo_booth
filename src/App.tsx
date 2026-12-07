@@ -1,4 +1,7 @@
 import { needsPoseCategorySelection, photoForMode, NORMAL_PHOTO_MESSAGE, type SessionMode } from '../electron/sessionMode';
+import { recoverSessionStep } from '../electron/sessionRecovery';
+import type { PrintFailure } from '../electron/printFailures';
+import { createSessionRecordingStream } from './sessionRecording';
 import { previewImages } from './previewImages';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type InputHTMLAttributes } from 'react';
 import QRCode from 'qrcode';
@@ -78,7 +81,15 @@ async function openCanonLiveViewStream(signal: AbortSignal): Promise<MediaStream
     try {
       while (!signal.aborted) {
         const startedAt = performance.now();
-        const dataUrl = await window.photoBooth.canonLiveFrame();
+        let dataUrl: string;
+        try {
+          dataUrl = await window.photoBooth.canonLiveFrame();
+        } catch (error) {
+          if (signal.aborted) break;
+          console.warn('Canon USB Live View unavailable; reconnecting.', error);
+          await delay(1000);
+          continue;
+        }
         if (signal.aborted) break;
         if (dataUrl) {
           const image = await decodeImage(dataUrl);
@@ -201,6 +212,12 @@ function GuestApp() {
   const activeCameraSourceRef = useRef<AppSettings['cameraSource'] | null>(null);
   const [cameraCapabilities, setCameraCapabilities] = useState<CameraCapabilitiesMap>({});
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const [isSessionRecording, setIsSessionRecording] = useState(false);
+  const [finalResultVisible, setFinalResultVisible] = useState(false);
+  const pendingVideoResolveRef = useRef<((path: string | null) => void) | null>(null);
+  const recordingReactionRef = useRef(false);
+  const recordingResultRef = useRef('');
+  recordingResultRef.current = printedPreview;
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordStreamRef = useRef<MediaStream | null>(null);
   const recordingCleanupRef = useRef<(() => void) | null>(null);
@@ -394,7 +411,7 @@ function GuestApp() {
   }, [settings, settings?.audio, step, selectedTemplateId, selectedDesignId]);
 
   useEffect(() => {
-    if (step !== 'thanks' || !phoneSubmitted || isFinalPreparing) {
+    if (step !== 'thanks' || !phoneSubmitted || isFinalPreparing || isSessionRecording) {
       setThankYouCountdown(null);
       return undefined;
     }
@@ -405,7 +422,7 @@ function GuestApp() {
       setThankYouCountdown((current) => (current === null ? current : Math.max(0, current - 1)));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [isFinalPreparing, phoneSubmitted, selectedWorkflow?.thankYouMs, settings?.workflow.thankYouMs, step]);
+  }, [isFinalPreparing, isSessionRecording, phoneSubmitted, selectedWorkflow?.thankYouMs, settings?.workflow.thankYouMs, step]);
 
   useEffect(() => {
     if (step !== 'thanks' || thankYouCountdown !== 0) return;
@@ -443,6 +460,9 @@ function GuestApp() {
   }, [queueModeEnabled, step, thankYouCountdown]);
 
   const resetGuestSession = () => {
+    sessionRunRef.current += 1;
+    stopSessionRecording();
+    stopCamera();
     pendingDesignRef.current = null;
     poseAbortRef.current?.abort();
     poseAbortRef.current = null;
@@ -633,7 +653,7 @@ function GuestApp() {
 
   const startCamera = async (quality: 'preview' | 'capture' = 'capture', options: { forceRestart?: boolean; runId?: number } = {}) => {
     if (!settings) throw new Error('Settings not ready.');
-    if (streamRef.current && activeCameraSourceRef.current === settings.cameraSource && !options.forceRestart) {
+    if (streamRef.current?.getVideoTracks().some(track => track.readyState === 'live' && !track.muted) && activeCameraSourceRef.current === settings.cameraSource && !options.forceRestart) {
       await attachCameraStream(streamRef.current);
       return;
     }
@@ -655,22 +675,29 @@ function GuestApp() {
   };
 
   useEffect(() => {
-    if (!settings) return undefined;
+    if (!settings || cameraPausedByAdmin) return undefined;
     const needsPreviewCamera = step === 'welcome';
-    const retainCamera = needsPreviewCamera || step === 'style' || step === 'design' || step === 'mode' || step === 'people' || step === 'intro' || step === 'capture';
+    const retainCamera = isSessionRecording || needsPreviewCamera || step === 'style' || step === 'design' || step === 'mode' || step === 'people' || step === 'intro' || step === 'capture';
     if (!retainCamera) {
       stopCamera();
       return undefined;
     }
     if (!needsPreviewCamera) return undefined;
     let active = true;
-    void startCamera('preview').catch((error) => {
-      if (active) console.warn('Guest camera preview unavailable.', error);
-    });
+    void (async () => {
+      while (active) {
+        try {
+          await startCamera('preview', { runId: sessionRunRef.current });
+        } catch (error) {
+          if (active) console.warn('Guest camera preview unavailable; reconnecting.', error);
+        }
+        await delay(1000);
+      }
+    })();
     return () => {
       active = false;
     };
-  }, [settings, step, cameraPausedByAdmin]);
+  }, [settings, step, cameraPausedByAdmin, isSessionRecording]);
 
   const pickRecorderMimeType = () => {
     const candidates = [
@@ -690,11 +717,12 @@ function GuestApp() {
     recordingCleanupRef.current = null;
   };
 
-  // Captures the booth window (camera, countdown, and messages) plus the
-  // microphone with a 1280-pixel long-edge limit. The capture stays temporary
-  // until the outro writes the one saved video.
-  const startSessionRecording = async () => {
+  // Record the booth screen and microphone, switching to guests' faces at reveal.
+  const startSessionRecording = async (runId: number) => {
     if (mediaRecorderRef.current || typeof MediaRecorder === 'undefined') return;
+    const isActive = () => sessionRunRef.current === runId;
+    let cleanupComposite: (() => void) | undefined;
+    const ownedTracks: MediaStreamTrack[] = [];
     try {
       const pixelWidth = Math.max(1, Math.round(window.innerWidth * window.devicePixelRatio));
       const pixelHeight = Math.max(1, Math.round(window.innerHeight * window.devicePixelRatio));
@@ -709,9 +737,27 @@ function GuestApp() {
         },
         audio: false
       });
-      const videoTrack = displayStream.getVideoTracks()[0];
+      ownedTracks.push(...displayStream.getTracks());
+      if (!isActive()) {
+        displayStream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      recordingReactionRef.current = false;
+      const cameraCanvas = document.createElement('canvas');
+      const composite = await createSessionRecordingStream({
+        displayStream,
+        width: recordingWidth,
+        height: recordingHeight,
+        getCameraStream: () => streamRef.current,
+        isReaction: () => recordingReactionRef.current,
+        getResultImage: () => recordingResultRef.current,
+        drawCameraFrame: video => drawCameraViewToCanvas(video, recordingWidth, recordingHeight, settings!, cameraCanvas)
+      });
+      cleanupComposite = composite.cleanup;
+      if (!isActive()) { composite.cleanup(); return; }
+      const videoTrack = composite.stream.getVideoTracks()[0];
       if (videoTrack && 'contentHint' in videoTrack) videoTrack.contentHint = 'detail';
-      const tracks = [...displayStream.getVideoTracks()];
+      const tracks = [...composite.stream.getVideoTracks()];
       try {
         const micStream = await navigator.mediaDevices.getUserMedia({
           audio: {
@@ -723,12 +769,20 @@ function GuestApp() {
           video: false
         });
         tracks.push(...micStream.getAudioTracks());
+        ownedTracks.push(...micStream.getAudioTracks());
       } catch (audioError) {
         console.warn('Microphone unavailable for session recording.', audioError);
       }
+      if (!isActive()) {
+        tracks.forEach(track => track.stop());
+        composite.cleanup();
+        return;
+      }
       const merged = new MediaStream(tracks);
+      recordingCleanupRef.current = composite.cleanup;
       recordStreamRef.current = merged;
-      recordedChunksRef.current = [];
+      const chunks: Blob[] = [];
+      recordedChunksRef.current = chunks;
       const mimeType = pickRecorderMimeType();
       const recorder = new MediaRecorder(merged, {
         ...(mimeType ? { mimeType } : {}),
@@ -736,15 +790,24 @@ function GuestApp() {
         audioBitsPerSecond: 128_000
       });
       recorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) recordedChunksRef.current.push(event.data);
+        if (event.data && event.data.size > 0) chunks.push(event.data);
       };
       mediaRecorderRef.current = recorder;
       recorder.start(2000);
+      pendingVideoPathRef.current = null;
+      pendingVideoTicketIdRef.current = null;
+      pendingVideoSaveRef.current = new Promise(resolve => { pendingVideoResolveRef.current = resolve; });
+      setIsSessionRecording(true);
       console.log('[video] session recording started', { mimeType: recorder.mimeType, tracks: merged.getTracks().map((t) => t.kind) });
     } catch (error) {
       console.warn('[video] could not start session recording.', error);
-      stopRecordingTracks();
-      mediaRecorderRef.current = null;
+      cleanupComposite?.();
+      ownedTracks.forEach(track => track.stop());
+      if (isActive()) {
+        stopRecordingTracks();
+        mediaRecorderRef.current = null;
+        setIsSessionRecording(false);
+      }
     }
   };
 
@@ -754,35 +817,61 @@ function GuestApp() {
     const recorder = mediaRecorderRef.current;
     if (!recorder) return;
     mediaRecorderRef.current = null;
-    pendingVideoSaveRef.current = new Promise<void>((resolve) => {
-        recorder.onstop = () => resolve();
-        if (recorder.state !== 'inactive') recorder.stop();
-        else resolve();
-      })
-      .then(async () => {
-      stopRecordingTracks();
-      const chunks = recordedChunksRef.current;
-      recordedChunksRef.current = [];
-        if (chunks.length === 0) return null;
+    setIsSessionRecording(false);
+    const resolveVideo = pendingVideoResolveRef.current;
+    pendingVideoResolveRef.current = null;
+    const chunks = recordedChunksRef.current;
+    recordedChunksRef.current = [];
+    const tracks = recordStreamRef.current;
+    recordStreamRef.current = null;
+    const cleanup = recordingCleanupRef.current;
+    recordingCleanupRef.current = null;
+    void new Promise<void>((resolve) => {
+      recorder.onstop = () => resolve();
+      if (recorder.state !== 'inactive') recorder.stop();
+      else resolve();
+    }).then(async () => {
+      tracks?.getTracks().forEach(track => track.stop());
+      cleanup?.();
+      if (chunks.length === 0) return null;
       const blob = new Blob(chunks, { type: recorder.mimeType || 'video/webm' });
       const buffer = await blob.arrayBuffer();
       console.log('[video] stopping recording, saving', { bytes: buffer.byteLength });
       const saved = await window.photoBooth.saveSessionVideo({ data: buffer });
       console.log('[video] saved locally at', saved.path);
       return saved.path;
-      })
-      .catch((error) => {
-        console.warn('[video] could not finalize session recording.', error);
-        stopRecordingTracks();
-        return null;
-      });
+    }).catch((error) => {
+      console.warn('[video] could not finalize session recording.', error);
+      tracks?.getTracks().forEach(track => track.stop());
+      cleanup?.();
+      return null;
+    }).then(path => { resolveVideo?.(path); });
   };
+
+  const finishSessionReaction = async (signal: AbortSignal) => {
+    const recorder = mediaRecorderRef.current;
+    const runId = sessionRunRef.current;
+    // Start the four seconds after the final image has loaded and painted.
+    await nextPaint();
+    if (signal.aborted || sessionRunRef.current !== runId || mediaRecorderRef.current !== recorder) return;
+    await delay(4000);
+    if (signal.aborted || sessionRunRef.current !== runId || mediaRecorderRef.current !== recorder) return;
+    stopSessionRecording();
+    stopCamera();
+  };
+
+  useEffect(() => {
+    if (step !== 'thanks' || showPhoneEntry || !finalResultVisible || isFinalPreparing || isAiGenerating || !isSessionRecording) return;
+    const controller = new AbortController();
+    void finishSessionReaction(controller.signal);
+    return () => controller.abort();
+  }, [step, showPhoneEntry, finalResultVisible, isFinalPreparing, isAiGenerating, isSessionRecording]);
 
   const scheduleSessionVideoOutro = (finalImagePath: string) => {
     const sourceSave = pendingVideoSaveRef.current;
     if (!sourceSave || !settings) return;
     pendingVideoPathRef.current = null;
-    pendingVideoSaveRef.current = sourceSave.then(async (videoPath) => {
+    const completedSave = sourceSave.then(async (videoPath) => {
       if (!videoPath) return null;
       try {
         const completed = await window.photoBooth.appendSessionVideoOutro({
@@ -790,15 +879,16 @@ function GuestApp() {
           finalImagePath,
           logoPath: settings.template.logoPath
         });
-        pendingVideoPathRef.current = completed.path;
+        if (pendingVideoSaveRef.current === completedSave) pendingVideoPathRef.current = completed.path;
         console.log('[video] final photo and logo outro added', { path: completed.path });
         return completed.path;
       } catch (error) {
         console.warn('[video] could not add final outro; using the session video.', error);
-        pendingVideoPathRef.current = videoPath;
+        if (pendingVideoSaveRef.current === completedSave) pendingVideoPathRef.current = videoPath;
         return videoPath;
       }
     });
+    pendingVideoSaveRef.current = completedSave;
   };
 
   const flushSessionVideoUpload = async (ticketId?: string) => {
@@ -806,7 +896,8 @@ function GuestApp() {
     const uploadTicketId = pendingVideoTicketIdRef.current;
     if (!uploadTicketId || isUploadingSessionVideoRef.current) return;
     isUploadingSessionVideoRef.current = true;
-    const videoPath = pendingVideoPathRef.current ?? (pendingVideoSaveRef.current ? await pendingVideoSaveRef.current : null);
+    const sourceSave = pendingVideoSaveRef.current;
+    const videoPath = pendingVideoPathRef.current ?? (sourceSave ? await sourceSave : null);
     if (!videoPath) {
       isUploadingSessionVideoRef.current = false;
       return;
@@ -814,9 +905,11 @@ function GuestApp() {
     try {
       console.log('[video] starting background upload', { ticketId: uploadTicketId, videoPath });
       await window.photoBooth.uploadSessionVideo({ ticketId: uploadTicketId, videoPath });
-      pendingVideoPathRef.current = null;
-      pendingVideoSaveRef.current = null;
-      pendingVideoTicketIdRef.current = null;
+      if (pendingVideoSaveRef.current === sourceSave) {
+        pendingVideoPathRef.current = null;
+        pendingVideoSaveRef.current = null;
+        pendingVideoTicketIdRef.current = null;
+      }
       console.log('[video] background upload queued');
     } catch (error) {
       console.warn('Could not upload session video.', error);
@@ -843,6 +936,9 @@ function GuestApp() {
     try {
       assertCurrent();
       const video = videoRef.current;
+      if (!streamRef.current?.getVideoTracks().some(track => track.readyState === 'live' && !track.muted)) {
+        throw new Error('Camera stream disconnected.');
+      }
       if (settings.canonEnabled && !useFullLiveView) {
         if (!captureGuideRef.current || !video.videoWidth || !video.videoHeight) {
           throw new Error('Capture card is not ready.');
@@ -1166,16 +1262,20 @@ function GuestApp() {
       setStep('capture');
       await delay(100);
       if (sessionRunRef.current !== runId) return;
-      await startCamera('capture', { forceRestart: true, runId });
-      if (sessionRunRef.current !== runId) {
-        return;
-      }
-      if (settings.canonEnabled) {
-        const canon = await window.photoBooth.canonConnect();
-        if (!canon.ok) throw new Error(canon.error || 'Could not connect to the Canon camera.');
-      }
+      const isActive = () => sessionRunRef.current === runId && !poseController.signal.aborted;
+      const connectCaptureCamera = async () => {
+        if (settings.canonEnabled) {
+          const canon = await window.photoBooth.canonConnect();
+          if (!canon.ok) throw new Error(canon.error || 'Could not connect to the Canon camera.');
+        }
+        await startCamera('capture', { forceRestart: true, runId });
+      };
+      await recoverSessionStep(connectCaptureCamera, {
+        isActive,
+        onRetry: error => { console.warn('Capture camera unavailable; reconnecting.', error); }
+      });
       if (design?.videoRecordingEnabled) {
-        await startSessionRecording();
+        await startSessionRecording(runId);
       }
 
       const slotCount = layout.photoWindows.length;
@@ -1190,60 +1290,79 @@ function GuestApp() {
         setPoseShot({ number: shotIndex + 1, total: takeCount });
         const guideSlot = pickMode ? getPrimarySlot(layout, 0) : getPrimarySlot(layout, nextCaptures.length);
         const pose = rotation?.current();
-        let guided = false;
-        if (rotation && pose && poseGuideRef.current) {
-          stopAudioChannel('voice');
-          const opening = shot.message;
-          const openingCue = shot.audioCue;
-          setCaptureMessage(opening);
-          void playAudioCueObject(settings, openingCue ? { ...openingCue, text: opening } : undefined, opening);
-          await delay(Math.max(700, shot.messageMs));
+        let poseResult: Parameters<PoseRotation['finish']>[0] | undefined;
+        let reconnect = false;
+        const capture = await recoverSessionStep(async () => {
+          if (reconnect) await connectCaptureCamera();
+          if (!isActive()) return;
+          let guided = false;
+          if (rotation && pose && poseGuideRef.current) {
+            stopAudioChannel('voice');
+            const opening = shot.message;
+            const openingCue = shot.audioCue;
+            setCaptureMessage(opening);
+            void playAudioCueObject(settings, openingCue ? { ...openingCue, text: opening } : undefined, opening);
+            await delay(Math.max(700, shot.messageMs));
+            if (sessionRunRef.current !== runId) return;
+            setCaptureMessage('');
+            const result = await poseGuideRef.current.play(pose, poseController.signal);
+            if (sessionRunRef.current !== runId || result === 'cancelled') return;
+            poseResult = result;
+            guided = result === 'completed';
+          }
+          if (!guided) {
+            poseGuideRef.current?.stop();
+            await delay(shot.cameraBeforeMessageMs);
+            if (sessionRunRef.current !== runId) return;
+            setCaptureMessage(shot.message);
+            void playAudioCueObject(settings, shot.audioCue, shot.message);
+            setCaptureMessageFadeMs(shot.messageMs);
+            await delay(shot.messageMs);
+            if (sessionRunRef.current !== runId) return;
+            setCaptureMessage('');
+            await delay(shot.cameraBeforeCountdownMs);
+          }
           if (sessionRunRef.current !== runId) return;
-          setCaptureMessage('');
-          const result = await poseGuideRef.current.play(pose, poseController.signal);
-          if (sessionRunRef.current !== runId || result === 'cancelled') return;
-          rotation.finish(result);
-          guided = result === 'completed';
-        }
-        if (!guided) {
-          poseGuideRef.current?.stop();
-          await delay(shot.cameraBeforeMessageMs);
-          if (sessionRunRef.current !== runId) return;
-          setCaptureMessage(shot.message);
-          void playAudioCueObject(settings, shot.audioCue, shot.message);
-          setCaptureMessageFadeMs(shot.messageMs);
-          await delay(shot.messageMs);
-          if (sessionRunRef.current !== runId) return;
-          setCaptureMessage('');
-          await delay(shot.cameraBeforeCountdownMs);
-        }
-        if (sessionRunRef.current !== runId) return;
-        if (guided) {
-          await poseGuideRef.current?.dismiss();
-          await nextPaint();
-        }
-        if (!(await runCountdown(runId))) {
-          if (settings.canonEnabled) void window.photoBooth.canonReleaseFocus().catch(() => undefined);
-          return;
-        }
-        poseGuideRef.current?.hide();
-        void playAudioCue(settings, 'shutter');
-        setIsFlashing(true);
-        window.setTimeout(() => setIsFlashing(false), 180);
-        // When taking more photos than slots, every shot is a candidate for any
-        // slot, so crop them all to the first slot's aspect ratio for a
-        // consistent selection grid. Otherwise match each slot in order.
-        const capture = await captureFrame(guideSlot, false, runId);
-        if (sessionRunRef.current !== runId) return;
+          if (guided) {
+            await poseGuideRef.current?.dismiss();
+            await nextPaint();
+          }
+          if (!(await runCountdown(runId))) {
+            if (settings.canonEnabled) void window.photoBooth.canonReleaseFocus().catch(() => undefined);
+            return;
+          }
+          poseGuideRef.current?.hide();
+          void playAudioCue(settings, 'shutter');
+          setIsFlashing(true);
+          window.setTimeout(() => setIsFlashing(false), 180);
+          // When taking more photos than slots, every shot is a candidate for any
+          // slot, so crop them all to the first slot's aspect ratio for a
+          // consistent selection grid. Otherwise match each slot in order.
+          return await captureFrame(guideSlot, false, runId);
+        }, {
+          isActive,
+          onRetry: async error => {
+            console.warn(`Photo ${shotIndex + 1} failed; repeating the same shot.`, error);
+            reconnect = true;
+            poseGuideRef.current?.stop();
+            stopAudioChannel('voice');
+            setCaptureMessage('');
+            setCountdown(null);
+            setIsFlashing(false);
+            if (settings.canonEnabled) await window.photoBooth.canonReleaseFocus().catch(() => undefined);
+          }
+        });
+        if (!capture || !isActive()) return;
+        if (rotation && poseResult) rotation.finish(poseResult);
         nextCaptures.push(capture);
         setCaptures([...nextCaptures]);
-        await delay(350);
+        if (shotIndex < takeCount - 1) await delay(350);
       }
 
       if (sessionRunRef.current !== runId) return;
 
-      stopSessionRecording();
-      stopCamera();
+      recordingReactionRef.current = true;
+      if (!mediaRecorderRef.current) stopCamera();
       if (pickMode && design) {
         setSelectedCaptureIndexes([]);
         setSelectContext({
@@ -1318,6 +1437,7 @@ function GuestApp() {
     }
     stopAudioChannel('voice');
     setPrintedPreview('');
+    setFinalResultVisible(false);
     setPrintedNumber('');
     setUploadMessage('');
     setPhoneNumber('');
@@ -1374,7 +1494,7 @@ function GuestApp() {
           printerName
         });
         if (result.fallback || !result.saved) throw new Error(result.item.error || 'AI image could not be prepared.');
-        if (result.item.status === 'print_failed') setError(result.item.error || 'Print failed.');
+        // Print failures are reported by the main process only to admin.
         setPrintedPreview(result.dataUrl ?? dataUrl);
         if (result.saved) {
           setPrintedNumber(displayedPhotoNumber(result.saved.name, uploadSession));
@@ -1412,9 +1532,10 @@ function GuestApp() {
         console.warn('[gallery-upload] skipped because web API or event ID is missing');
       }
       if (settings.printerEnabled) {
-        void window.photoBooth.printImage(saved.path, printerName).then((result) => {
-          if (!result.ok) setError(result.error || 'Print canceled.');
-        }).catch(error => setError(error instanceof Error ? error.message : 'Print failed.'));
+        // The main process records failures for admin; guest flow continues normally.
+        void window.photoBooth.printImage(saved.path, printerName).catch(error => {
+          console.error('Print request failed.', error);
+        });
       } else {
         console.log('[print] skipped because printer is off');
       }
@@ -1629,6 +1750,7 @@ function GuestApp() {
       return;
     }
     if (step === 'thanks') {
+      cancelRunningSession();
       if (showPhoneEntry) {
         confirmPrintLockRef.current = false;
         setIsBusy(false);
@@ -1866,7 +1988,7 @@ function GuestApp() {
           {!showPhoneEntry && (printedPreview || isAiGenerating || isFinalPreparing) && (
             <div className={`thanks-preview ${isAiGenerating || isFinalPreparing ? 'generating' : ''}${!printedPreview && isFinalPreparing ? ' loading' : ''}`}>
               {printedNumber && <p className="thanks-photo-number">Photo# {printedNumber}</p>}
-              {printedPreview && <img src={printedPreview} alt="Printed layout preview" />}
+              {printedPreview && <img src={printedPreview} alt="Printed layout preview" onLoad={() => setFinalResultVisible(true)} />}
               {!printedPreview && isFinalPreparing && <div className="thanks-spinner" aria-hidden="true" />}
               {!printedPreview && isFinalPreparing ? <span>PRINTING AND UPLOADING</span> : isAiGenerating && <span>GENERATING</span>}
             </div>
@@ -2624,6 +2746,8 @@ function AdminApp() {
   const [printers, setPrinters] = useState<Electron.PrinterInfo[]>([]);
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [message, setMessage] = useState('');
+  const [printFailures, setPrintFailures] = useState<PrintFailure[]>([]);
+  const [reprintingPath, setReprintingPath] = useState('');
   const [elevenLabs, setElevenLabs] = useState<PoseNarrationSettings>(ELEVENLABS_DEFAULTS);
   const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
   const [gallerySearch, setGallerySearch] = useState('');
@@ -2677,9 +2801,12 @@ function AdminApp() {
       if (status.state === 'done' || status.state === 'failed') void refreshGallery();
     });
     const removeSyncListener = window.photoBooth.onCloudSyncStatus(setCloudSyncStatus);
+    const removePrintListener = window.photoBooth.onPrintFailuresChanged(setPrintFailures);
+    void window.photoBooth.getPrintFailures().then(setPrintFailures);
     return () => {
       removeGalleryListener();
       removeSyncListener();
+      removePrintListener();
     };
   }, []);
 
@@ -3087,6 +3214,27 @@ function AdminApp() {
           )}
         </header>
         {message && <p className="admin-toast">{message}</p>}
+        {printFailures.length > 0 && (
+          <div className="workflow-shot" role="alert">
+            <h2>Prints needing attention ({printFailures.length})</h2>
+            {printFailures.map(failure => (
+              <div key={failure.imagePath} className="workflow-shot">
+                <p><strong>{shortPath(failure.imagePath)}</strong> — {failure.printerName}</p>
+                <p>{failure.error}</p>
+                <button disabled={Boolean(reprintingPath) || !settings.printerEnabled} onClick={async () => {
+                  setReprintingPath(failure.imagePath);
+                  try {
+                    await window.photoBooth.printImage(failure.imagePath, failure.printerName);
+                  } catch (error) {
+                    setMessage(error instanceof Error ? error.message : 'Could not retry print.');
+                  } finally {
+                    setReprintingPath('');
+                  }
+                }}>{reprintingPath === failure.imagePath ? 'Printing…' : 'Reprint saved photo'}</button>
+              </div>
+            ))}
+          </div>
+        )}
 
         {tab === 'event' && (
           <AdminSection>
@@ -4708,8 +4856,8 @@ function CameraControlPanel({
   );
 }
 
-const drawCameraViewToCanvas = (video: HTMLVideoElement, width: number, height: number, settings: AppSettings) => {
-  const canvas = document.createElement('canvas');
+const drawCameraViewToCanvas = (video: HTMLVideoElement, width: number, height: number, settings: AppSettings, targetCanvas?: HTMLCanvasElement) => {
+  const canvas = targetCanvas ?? document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');

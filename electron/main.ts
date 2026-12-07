@@ -1,4 +1,5 @@
 import { duplicateStripBitmap, printerForPaperSize, DEFAULT_SIZE_PRINTERS } from './stripPrinting';
+import { PrintFailures } from './printFailures';
 import { modeAudioDefaults, NORMAL_PHOTO_MESSAGE, POSE_CATEGORY_NARRATION } from './sessionMode';
 import { normalizePoseGuide } from './poseTypes';
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, session, shell } from 'electron';
@@ -47,6 +48,7 @@ let guestWindow: BrowserWindow | null = null;
 let pendingPosePreview: unknown = null;
 let adminWindow: BrowserWindow | null = null;
 let lastFinalPath = '';
+const printFailures = new PrintFailures();
 let galleryUploadStatus: GalleryUploadStatus = { state: 'idle', message: 'No active upload.', active: 0 };
 
 const PRINT_PREVIEW_WIDTH = 1200;
@@ -990,7 +992,7 @@ const normalizeTemplateDesign = (design: TemplateDesign, migrateLegacy = false):
     styleId,
     previewPath: migrateLegacy ? migrateLegacyTemplatePath(previewPath, originalStyleId) : previewPath,
     framePath: migrateLegacy ? migrateLegacyTemplatePath(framePath, originalStyleId) : framePath,
-    videoRecordingEnabled: Boolean(design.videoRecordingEnabled),
+    videoRecordingEnabled: design.videoRecordingEnabled !== false,
     workflowOverrideEnabled: Boolean(design.workflowOverrideEnabled),
     workflowOverride: design.workflowOverride
       ? normalizeTemplateWorkflow(design.workflowOverride, Math.max(1, design.workflowOverride.shots?.length ?? 1))
@@ -1342,7 +1344,7 @@ async function uploadTemplate(request: TemplateUploadRequest): Promise<TemplateD
     active: true,
     usesAi: false,
     aiPresetId: '',
-    videoRecordingEnabled: false,
+    videoRecordingEnabled: true,
     createdAt: now,
     updatedAt: now
   };
@@ -1662,7 +1664,7 @@ async function importTemplatePackage() {
       active: design.active !== false,
       usesAi: Boolean(design.usesAi && hasAiPreset),
       aiPresetId: hasAiPreset ? design.aiPresetId : '',
-      videoRecordingEnabled: Boolean(design.videoRecordingEnabled),
+      videoRecordingEnabled: design.videoRecordingEnabled !== false,
       createdAt: now,
       updatedAt: now
     } as TemplateDesign));
@@ -2533,7 +2535,7 @@ async function createAiQueueItem(request: AiGenerateRequest) {
   return item;
 }
 
-async function processAiQueueItem(itemId: string, isRetry = false): Promise<AiGenerateResult> {
+async function processAiQueueItem(itemId: string, isRetry = false, guestPrint = false): Promise<AiGenerateResult> {
   const settings = await readSettings();
   const queue = await readAiQueue(settings);
   const item = queue.find((queueItem) => queueItem.id === itemId);
@@ -2593,7 +2595,7 @@ async function processAiQueueItem(itemId: string, isRetry = false): Promise<AiGe
     };
     await updateAiQueueItem(working, settings);
     if (!settings.printerEnabled) return { item: working, dataUrl, saved, fallback: false };
-    const printResult = await printImage(saved.path, working.printerName, settings.silentPrint);
+    const printResult = await printImage(saved.path, working.printerName, guestPrint || settings.silentPrint);
     working = {
       ...working,
       status: printResult.ok ? 'printed' : 'print_failed',
@@ -2693,6 +2695,20 @@ async function resolvePrinterName(requestedPrinter = '', fallbackPrinter = '') {
 }
 
 async function printImage(imagePath: string, printerName?: string, silent = false) {
+  let result: { ok: boolean; error?: string };
+  try {
+    result = await printImageOnce(imagePath, printerName, silent);
+  } catch (error) {
+    result = { ok: false, error: error instanceof Error ? error.message : 'Print failed.' };
+  }
+  printFailures.record(imagePath, printerName || 'Template printer', result);
+  if (adminWindow && !adminWindow.isDestroyed()) {
+    adminWindow.webContents.send('print:failures-changed', printFailures.list());
+  }
+  return result;
+}
+
+async function printImageOnce(imagePath: string, printerName?: string, silent = false) {
   if (!imagePath) return { ok: false, error: 'No image selected for printing.' };
   const settings = await readSettings();
   if (!settings.printerEnabled) return { ok: true };
@@ -2704,11 +2720,12 @@ async function printImage(imagePath: string, printerName?: string, silent = fals
     return { ok: false, error: `Printer not found: ${selectedPrinter}` };
   }
   const printImage = nativeImage.createFromPath(imagePath);
+  if (printImage.isEmpty()) return { ok: false, error: 'The saved photo could not be opened for printing.' };
   const printSize = printImage.getSize();
   const isLandscape = printSize.width > printSize.height;
   const pageSize = isLandscape ? '6in 4in' : '4in 6in';
   const imageUrl = pathToFileURL(imagePath).toString();
-  const printHtmlPath = path.join(app.getPath('temp'), `print-${Date.now()}.html`);
+  const printHtmlPath = path.join(app.getPath('temp'), `print-${crypto.randomUUID()}.html`);
   const printWindow = new BrowserWindow({
     width: silent ? (isLandscape ? PRINT_PREVIEW_HEIGHT : PRINT_PREVIEW_WIDTH) : 720,
     height: silent ? (isLandscape ? PRINT_PREVIEW_WIDTH : PRINT_PREVIEW_HEIGHT) : 520,
@@ -2718,87 +2735,97 @@ async function printImage(imagePath: string, printerName?: string, silent = fals
     webPreferences: { nodeIntegration: false, contextIsolation: true }
   });
 
-  const html = `
-    <!doctype html>
-    <html>
-      <head>
-        <style>
-          @page { size: ${pageSize}; margin: 0; }
-          * { box-sizing: border-box; }
-          html, body {
-            margin: 0;
-            padding: 0;
-            width: 100%;
-            height: 100%;
-            overflow: hidden;
-            background: #fff;
-          }
-          body {
-            position: fixed;
-            inset: 0;
-          }
-          img {
-            position: fixed;
-            left: 0;
-            top: 0;
-            width: 100%;
-            height: 100%;
-            object-fit: fill;
-            display: block;
-            margin: 0;
-            padding: 0;
-          }
-        </style>
-      </head>
-      <body>
-        <img id="print-image" src="${imageUrl}" />
-        <script>
-          const image = document.getElementById('print-image');
-          if (image.complete) {
-            document.title = 'ready';
-          } else {
-            image.onload = () => { document.title = 'ready'; };
-            image.onerror = () => { document.title = 'error'; };
-          }
-        </script>
-      </body>
-    </html>`;
+  try {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <style>
+            @page { size: ${pageSize}; margin: 0; }
+            * { box-sizing: border-box; }
+            html, body {
+              margin: 0;
+              padding: 0;
+              width: 100%;
+              height: 100%;
+              overflow: hidden;
+              background: #fff;
+            }
+            body {
+              position: fixed;
+              inset: 0;
+            }
+            img {
+              position: fixed;
+              left: 0;
+              top: 0;
+              width: 100%;
+              height: 100%;
+              object-fit: fill;
+              display: block;
+              margin: 0;
+              padding: 0;
+            }
+          </style>
+        </head>
+        <body>
+          <img id="print-image" src="${imageUrl}" />
+          <script>
+            const image = document.getElementById('print-image');
+            if (image.complete) {
+              document.title = 'ready';
+            } else {
+              image.onload = () => { document.title = 'ready'; };
+              image.onerror = () => { document.title = 'error'; };
+            }
+          </script>
+        </body>
+      </html>`;
 
-  await fs.writeFile(printHtmlPath, html, 'utf8');
-  await printWindow.loadFile(printHtmlPath);
-  await new Promise<void>((resolve) => {
-    const timeout = setTimeout(resolve, 3000);
-    printWindow.webContents.on('page-title-updated', (_event, title) => {
-      if (title === 'ready' || title === 'error') {
+    await fs.writeFile(printHtmlPath, html, 'utf8');
+    await printWindow.loadFile(printHtmlPath);
+    const imageReady = await printWindow.webContents.executeJavaScript(`(() => {
+      const image = document.getElementById('print-image');
+      return Boolean(image && image.complete && image.naturalWidth > 0);
+    })()`);
+    if (!imageReady) return { ok: false, error: 'The saved photo did not load for printing.' };
+    if (!silent) {
+      printWindow.setAlwaysOnTop(true, 'screen-saver');
+      printWindow.show();
+      printWindow.focus();
+    }
+    return await new Promise<{ ok: boolean; error?: string }>((resolve) => {
+      let finished = false;
+      const finish = (result: { ok: boolean; error?: string }) => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timeout);
-        resolve();
+        resolve(result);
+      };
+      const timeout = silent ? setTimeout(() => finish({ ok: false, error: 'Printer did not respond within 30 seconds.' }), 30000) : undefined;
+      try {
+        printWindow.webContents.print(
+          {
+            silent,
+            deviceName: resolvedPrinterName || undefined,
+            printBackground: true,
+            landscape: isLandscape,
+            pageSize: { width: 104902, height: 156210 },
+            margins: { marginType: 'none' },
+            scaleFactor: 100
+          },
+          (success, failureReason) => {
+            finish(success ? { ok: true } : { ok: false, error: failureReason || 'Print canceled.' });
+          }
+        );
+      } catch (error) {
+        finish({ ok: false, error: error instanceof Error ? error.message : 'Print failed.' });
       }
     });
-  });
-  if (!silent) {
-    printWindow.setAlwaysOnTop(true, 'screen-saver');
-    printWindow.show();
-    printWindow.focus();
+  } finally {
+    if (!printWindow.isDestroyed()) printWindow.close();
+    void fs.rm(printHtmlPath, { force: true });
   }
-  return new Promise<{ ok: boolean; error?: string }>((resolve) => {
-    printWindow.webContents.print(
-      {
-        silent,
-        deviceName: resolvedPrinterName || undefined,
-        printBackground: true,
-        landscape: isLandscape,
-        pageSize: { width: 104902, height: 156210 },
-        margins: { marginType: 'none' },
-        scaleFactor: 100
-      },
-      (success, failureReason) => {
-        printWindow.setAlwaysOnTop(false);
-        printWindow.close();
-        void fs.rm(printHtmlPath, { force: true });
-        resolve(success ? { ok: true } : { ok: false, error: failureReason || 'Print canceled.' });
-      }
-    );
-  });
 }
 
 function modalParent() {
@@ -3078,9 +3105,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('ai:queue-list', async () => readAiQueue());
   ipcMain.handle('ai:queue-retry', async (_event, itemId: string) => processAiQueueItem(itemId, true));
   ipcMain.handle('ai:queue-print', async (_event, itemId: string) => printAiQueueItem(itemId));
-  ipcMain.handle('ai:generate-final', async (_event, request: AiGenerateRequest) => {
+  ipcMain.handle('ai:generate-final', async (event, request: AiGenerateRequest) => {
     const item = await createAiQueueItem(request);
-    return processAiQueueItem(item.id);
+    return processAiQueueItem(item.id, false, event.sender === guestWindow?.webContents);
   });
   ipcMain.handle('template:save-guide', async (_event, templateId: string, dataUrl: string) => saveGuideTemplate(templateId, dataUrl));
   ipcMain.handle('window:open-admin', async () => {
@@ -3211,9 +3238,10 @@ app.whenReady().then(async () => {
     return result.filePath;
   });
   ipcMain.handle('file:delete', async (_event, filePath: string) => deletePhotoFile(filePath));
-  ipcMain.handle('print:image', async (_event, imagePath?: string, printerName?: string) => {
+  ipcMain.handle('print:failures', () => printFailures.list());
+  ipcMain.handle('print:image', async (event, imagePath?: string, printerName?: string) => {
     const settings = await readSettings();
-    return printImage(imagePath || lastFinalPath, printerName, settings.silentPrint);
+    return printImage(imagePath || lastFinalPath, printerName, event.sender === guestWindow?.webContents || settings.silentPrint);
   });
   ipcMain.handle('printer:settings', async () => {
     if (process.platform === 'win32') {

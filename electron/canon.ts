@@ -134,8 +134,10 @@ const ensureStarted = async () => {
       waiter.resolve(message);
     });
     child.on('exit', () => {
-      if (proc === child) proc = null;
-      rejectPending(new Error('Canon service stopped.'));
+      if (proc === child) {
+        proc = null;
+        rejectPending(new Error('Canon service stopped.'));
+      }
     });
   })().finally(() => {
     starting = null;
@@ -152,17 +154,30 @@ const ensureStarted = async () => {
 const request = async (body: Record<string, unknown>, timeoutMs: number) => {
   await ensureStarted();
   if (!proc || !proc.stdin) throw new Error('Canon service is not running.');
+  const child = proc;
   const id = ++nextId;
   const response = new Promise<CanonResponse>((resolve, reject) => {
     const timer = setTimeout(() => {
-      pending.delete(id);
-      reject(new Error('Canon camera timed out.'));
+      if (proc === child) {
+        proc = null;
+        rejectPending(new Error('Canon camera timed out.'));
+        child.kill();
+      }
     }, timeoutMs);
     pending.set(id, { resolve, reject, timer });
   });
-  proc.stdin.write(`${JSON.stringify({ ...body, id })}\n`);
+  child.stdin.write(`${JSON.stringify({ ...body, id })}\n`);
   const message = await response;
-  if (!message.ok) throw new Error(message.error || 'Canon command failed.');
+  if (!message.ok) {
+    const error = new Error(message.error || 'Canon command failed.');
+    // Disconnected USB devices leave the SDK's old camera handle unusable.
+    if (/0x000000(?:61|80|c1|c4)|0x00002003|Canon SDK could not start/i.test(error.message) && proc === child) {
+      proc = null;
+      rejectPending(error);
+      child.kill();
+    }
+    throw error;
+  }
   return message;
 };
 

@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron';
+import type { PrintFailure } from './printFailures';
 import type { PoseAiGenerateRequest, PoseAiGenerateResult, PoseCatalog, PoseNarrationGenerateRequest, PoseNarrationGenerateResult, PoseNarrationSettings, PoseNarrationSettingsUpdate, PoseScene } from './poseTypes';
 import type {
   AiGenerateRequest,
@@ -182,6 +183,12 @@ const api = {
   deleteFile: (filePath: string) => ipcRenderer.invoke('file:delete', filePath) as Promise<boolean>,
   printImage: (imagePath?: string, printerName?: string) =>
     ipcRenderer.invoke('print:image', imagePath, printerName) as Promise<{ ok: boolean; error?: string }>,
+  getPrintFailures: () => ipcRenderer.invoke('print:failures') as Promise<PrintFailure[]>,
+  onPrintFailuresChanged: (callback: (failures: PrintFailure[]) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, failures: PrintFailure[]) => callback(failures);
+    ipcRenderer.on('print:failures-changed', listener);
+    return () => { ipcRenderer.removeListener('print:failures-changed', listener); };
+  },
   openPrinterSettings: () => ipcRenderer.invoke('printer:settings') as Promise<boolean>
 };
 

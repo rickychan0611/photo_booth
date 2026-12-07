@@ -278,7 +278,7 @@ export function installMockApi() {
         designs: (parsed.template?.designs ?? fallbackSettings.template.designs).map((design) => ({
           ...design,
           templateId: design.templateId ?? design.styleId ?? '',
-          videoRecordingEnabled: Boolean(design.videoRecordingEnabled),
+          videoRecordingEnabled: design.videoRecordingEnabled !== false,
           workflowOverrideEnabled: Boolean(design.workflowOverrideEnabled)
         }))
       },
@@ -450,7 +450,7 @@ export function installMockApi() {
         active: true,
         usesAi: false,
         aiPresetId: '',
-        videoRecordingEnabled: false,
+        videoRecordingEnabled: true,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -694,6 +694,8 @@ export function installMockApi() {
       return true;
     },
     printImage: async () => ({ ok: true }),
+    getPrintFailures: async () => [],
+    onPrintFailuresChanged: () => () => undefined,
     openPrinterSettings: async () => false
   };
 }

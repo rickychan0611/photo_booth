@@ -246,7 +246,11 @@ class Camera:
 
     def connect(self) -> str:
         if self.ready:
-            return self.model or "Canon EOS"
+            probe = create_string_buffer(FILE_NAME_MAX)
+            error = self.sdk.EdsGetPropertyData(self.camera, PROP_PRODUCT_NAME, 0, FILE_NAME_MAX, probe)
+            if error in (EDS_ERR_OK, EDS_ERR_DEVICE_BUSY):
+                return self.model or "Canon EOS"
+            self.close()
         sdk = self.sdk
         try:
             initialize_error = sdk.EdsInitializeSDK()
@@ -361,10 +365,12 @@ class Camera:
     def release_focus(self) -> None:
         if not self.ready:
             return
-        if self.focus_prepared:
-            send_command(self.sdk, self.camera, CMD_PRESS_SHUTTER, SHUTTER_OFF, "Release autofocus")
-        self.focus_prepared = False
-        self.focus_attempted = False
+        try:
+            if self.focus_prepared or self.focus_attempted:
+                send_command(self.sdk, self.camera, CMD_PRESS_SHUTTER, SHUTTER_OFF, "Release autofocus")
+        finally:
+            self.focus_prepared = False
+            self.focus_attempted = False
 
     def take(self, dest_dir: str) -> str:
         self.connect()
@@ -385,9 +391,11 @@ class Camera:
             # Keep the focus prepared during the countdown; do not refocus at shutter time.
             send_command(sdk, self.camera, CMD_PRESS_SHUTTER, SHUTTER_COMPLETELY_NON_AF, "Take picture")
         finally:
-            send_command(sdk, self.camera, CMD_PRESS_SHUTTER, SHUTTER_OFF, "Release shutter")
-            self.focus_prepared = False
-            self.focus_attempted = False
+            try:
+                send_command(sdk, self.camera, CMD_PRESS_SHUTTER, SHUTTER_OFF, "Release shutter")
+            finally:
+                self.focus_prepared = False
+                self.focus_attempted = False
         wait_until = time.time() + 20
         while time.time() < wait_until:
             pump(sdk, self.camera)

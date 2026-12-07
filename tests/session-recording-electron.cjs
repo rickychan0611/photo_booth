@@ -1,0 +1,80 @@
+// Run with: electron tests/session-recording-electron.cjs
+const { app, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const ts = require('typescript');
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+app.setPath('userData', path.resolve('.cache', 'session-recording-qa'));
+app.whenReady().then(async () => {
+  const win = new BrowserWindow({ show: false, webPreferences: { backgroundThrottling: false } });
+  const code = ts.transpileModule(fs.readFileSync('src/sessionRecording.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 }
+  }).outputText;
+  await win.loadURL('data:text/html,<html><body></body></html>');
+  await win.webContents.executeJavaScript(`var exports = {}; ${code}; void 0;`);
+  const result = await win.webContents.executeJavaScript(`(async () => {
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const source = color => {
+      const canvas = document.createElement('canvas'); canvas.width = 240; canvas.height = 360;
+      const context = canvas.getContext('2d');
+      const paint = () => { context.fillStyle = color; context.fillRect(0, 0, 240, 360); };
+      paint();
+      const timer = setInterval(paint, 40);
+      return { canvas, stream: canvas.captureStream(24), timer };
+    };
+    const display = source('blue'), camera = source('red'), replacement = source('lime');
+    let currentCamera = camera.stream, reaction = false, resultImage = '';
+    const output = await exports.createSessionRecordingStream({
+      displayStream: display.stream, width: 240, height: 360,
+      getCameraStream: () => currentCamera, isReaction: () => reaction,
+      getResultImage: () => resultImage,
+      drawCameraFrame: video => {
+        const canvas = document.createElement('canvas'); canvas.width = 240; canvas.height = 360;
+        canvas.getContext('2d').drawImage(video, 0, 0, 240, 360); return canvas;
+      }
+    });
+    const video = document.createElement('video'); video.muted = true; video.srcObject = output.stream; await video.play();
+    const canvas = document.createElement('canvas'); canvas.width = 240; canvas.height = 360;
+    const context = canvas.getContext('2d');
+    const sample = (x, y) => { context.drawImage(video, 0, 0); return Array.from(context.getImageData(x, y, 1, 1).data).slice(0, 3); };
+    const waitForColor = async (x, y, expected) => {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const actual = sample(x, y);
+        if (actual.every((value, index) => Math.abs(value - expected[index]) <= 3)) return actual;
+        await wait(50);
+      }
+      throw new Error('Video frame did not reach the expected color: ' + sample(x, y));
+    };
+    const screenBefore = await waitForColor(100, 100, [0, 0, 255]);
+    reaction = true;
+    const guests = await waitForColor(100, 100, [255, 0, 0]), loadingInset = sample(220, 330);
+    const photo = document.createElement('canvas'); photo.width = 200; photo.height = 600;
+    const photoContext = photo.getContext('2d');
+    photoContext.fillStyle = 'yellow'; photoContext.fillRect(0, 0, 200, 600);
+    photoContext.fillStyle = 'cyan'; photoContext.fillRect(0, 500, 200, 100);
+    resultImage = photo.toDataURL();
+    const resultTop = await waitForColor(200, 260, [255, 255, 0]), resultBottom = sample(200, 340);
+    const enlargedInset = sample(200, 200);
+    currentCamera = replacement.stream;
+    const reconnectedGuests = await waitForColor(100, 100, [0, 255, 0]);
+    output.cleanup();
+    const displayEnded = display.stream.getTracks().every(track => track.readyState === 'ended');
+    const outputEnded = output.stream.getTracks().every(track => track.readyState === 'ended');
+    const cameraStillLive = replacement.stream.getTracks().every(track => track.readyState === 'live');
+    for (const item of [display, camera, replacement]) { clearInterval(item.timer); item.stream.getTracks().forEach(track => track.stop()); }
+    video.pause(); video.srcObject = null;
+    return { screenBefore, guests, loadingInset, resultTop, resultBottom, enlargedInset, reconnectedGuests, displayEnded, outputEnded, cameraStillLive };
+  })()`);
+  const matches = (actual, expected) => assert.ok(actual.every((value, index) => Math.abs(value - expected[index]) <= 3), `${actual} should match ${expected} within video color conversion tolerance`);
+  matches(result.screenBefore, [0, 0, 255]);
+  matches(result.guests, [255, 0, 0]);
+  assert.ok(result.loadingInset[0] < 60 && result.loadingInset[1] < 3 && result.loadingInset[2] < 3, 'loading panel hides the blue screen');
+  matches(result.resultTop, [255, 255, 0]);
+  matches(result.resultBottom, [0, 255, 255]);
+  matches(result.enlargedInset, [255, 255, 0]);
+  matches(result.reconnectedGuests, [0, 255, 0]);
+  assert.ok(result.displayEnded && result.outputEnded && result.cameraStillLive);
+  console.log('PASS: guest camera replaces screen, loading inset hides the screen, larger result preserves the full image, camera reconnects, and owned tracks are cleaned up.');
+  win.close(); app.quit();
+}).catch(error => { console.error(error); app.exit(1); });

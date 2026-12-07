@@ -182,18 +182,18 @@ test('saved printer survives template changes, and silent jobs use one calibrate
     readSettings: async () => settings,
     readFinalMetadata: async () => ({ paperSize: '2x6', printerName: 'DS-RX1-HalfCut' }),
     resolvePrinterName: async name => name === 'DS-RX1-HalfCut' ? name : '',
-    nativeImage: { createFromPath: () => ({ getSize: () => ({ width: 1200, height: 1800 }) }) },
-    app: { getPath: () => os.tmpdir() }, path, pathToFileURL: require('node:url').pathToFileURL,
+    nativeImage: { createFromPath: () => ({ isEmpty: () => false, getSize: () => ({ width: 1200, height: 1800 }) }) },
+    app: { getPath: () => os.tmpdir() }, path, crypto: require('node:crypto'), pathToFileURL: require('node:url').pathToFileURL,
     fs: { writeFile: async (_, data) => { html = data; }, rm: async () => {} },
     PRINT_PREVIEW_WIDTH: 1200, PRINT_PREVIEW_HEIGHT: 1800,
     setTimeout: callback => { queueMicrotask(callback); return 1; }, clearTimeout() {},
     BrowserWindow: class {
-      webContents = { on() {}, print: (options, callback) => { printed = options; callback(true); } };
-      async loadFile() {} setAlwaysOnTop() {} close() { closed = true; }
+      webContents = { executeJavaScript: async () => true, print: (options, callback) => { printed = options; callback(true); } };
+      async loadFile() {} setAlwaysOnTop() {} close() { closed = true; } isDestroyed() { return false; }
     }
   };
-  const api = mainFunctions(['printImage'], context);
-  assert.equal((await api.printImage('sheet.png', 'wrong fallback', true)).ok, true);
+  const api = mainFunctions(['printImageOnce'], context);
+  assert.equal((await api.printImageOnce('sheet.png', 'wrong fallback', true)).ok, true);
   assert.equal(printed.deviceName, 'DS-RX1-HalfCut');
   assert.equal(printed.silent, true);
   assert.equal(printed.scaleFactor, 100);
@@ -204,7 +204,7 @@ test('saved printer survives template changes, and silent jobs use one calibrate
   assert.equal(closed, true);
   printed = undefined;
   context.resolvePrinterName = async () => '';
-  const failed = await api.printImage('sheet.png', undefined, true);
+  const failed = await api.printImageOnce('sheet.png', undefined, true);
   assert.equal(failed.ok, false);
   assert.match(failed.error, /Printer not found: DS-RX1-HalfCut/);
   assert.equal(printed, undefined);
