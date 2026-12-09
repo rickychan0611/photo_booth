@@ -3,6 +3,7 @@ import { recoverSessionStep } from '../electron/sessionRecovery';
 import type { PrintFailure } from '../electron/printFailures';
 import { createSessionRecordingStream } from './sessionRecording';
 import { previewImages } from './previewImages';
+import { duplicatePhotoNumbers, galleryPhotoLabel, searchGalleryPhotos } from './galleryPhotos';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type InputHTMLAttributes } from 'react';
 import QRCode from 'qrcode';
 import { ArrowLeft, ArrowUp, Camera, Copy, Download, Expand, ExternalLink, FolderOpen, Globe, Image, Minimize2, Printer, RefreshCw, RotateCw, Settings, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
@@ -55,8 +56,7 @@ const PHONE_MAX_DIGITS = 15;
 const SELECT_PREVIEW_MAX_LONG_EDGE = 600;
 const ELEVENLABS_DEFAULTS: PoseNarrationSettings = { configured: false, voiceId: '0S5oIfi8zOZixuSj8K6n', modelId: 'eleven_v4_turbo', stability: .5, similarityBoost: .75, style: .2, speed: 1, direction: '[energetic] [happy] [Make it upbeat, fun]' };
 
-const decodeImage = (source: string) => new Promise<HTMLImageElement>((resolve, reject) => {
-  const image = new window.Image();
+const decodeImage = (source: string, image: HTMLImageElement) => new Promise<HTMLImageElement>((resolve, reject) => {
   image.onload = () => resolve(image);
   image.onerror = () => reject(new Error('Canon Live View returned an unreadable frame.'));
   image.src = source;
@@ -69,6 +69,8 @@ async function openCanonLiveViewStream(signal: AbortSignal): Promise<MediaStream
   const context = canvas.getContext('2d', { alpha: false });
   if (!context) throw new Error('Video canvas is unavailable.');
   let stream: MediaStream | null = null;
+  const frameImage = new window.Image();
+  let captureTrack: CanvasCaptureMediaStreamTrack | null = null;
   let firstFrameResolve: (value: MediaStream) => void = () => undefined;
   let firstFrameReject: (reason?: unknown) => void = () => undefined;
   let firstFrameSettled = false;
@@ -92,17 +94,26 @@ async function openCanonLiveViewStream(signal: AbortSignal): Promise<MediaStream
         }
         if (signal.aborted) break;
         if (dataUrl) {
-          const image = await decodeImage(dataUrl);
+          const image = await decodeImage(dataUrl, frameImage);
+          if (signal.aborted) break;
           if (!canvas.width || canvas.width !== image.naturalWidth || canvas.height !== image.naturalHeight) {
             canvas.width = image.naturalWidth;
             canvas.height = image.naturalHeight;
           }
           context.drawImage(image, 0, 0, canvas.width, canvas.height);
           if (!stream) {
-            stream = canvas.captureStream(24);
+            // Publish only fresh USB frames, without a second sampling timer.
+            stream = canvas.captureStream(0);
+            captureTrack = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
+            if (typeof captureTrack.requestFrame !== 'function') {
+              stream.getTracks().forEach(track => track.stop());
+              stream = canvas.captureStream(24);
+              captureTrack = null;
+            }
             firstFrameSettled = true;
             firstFrameResolve(stream);
           }
+          captureTrack?.requestFrame();
         }
         const remaining = 42 - (performance.now() - startedAt);
         if (remaining > 0) await delay(remaining);
@@ -620,8 +631,10 @@ function GuestApp() {
       cameraAbortRef.current = controller;
       return openCanonLiveViewStream(controller.signal);
     }
-    const preferred: MediaTrackConstraints = quality === 'preview'
-      ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }
+    // Canon stills use the shutter, so its capture-card feed only needs to
+    // supply the mirror/recording. Keep native capture for webcam-only photos.
+    const preferred: MediaTrackConstraints = quality === 'preview' || settings?.canonEnabled
+      ? { width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 24, max: 24 } }
       : { width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: { ideal: 30 } };
     const relaxed: MediaTrackConstraints = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } };
     const attempts: MediaStreamConstraints[] = [];
@@ -726,12 +739,12 @@ function GuestApp() {
     try {
       const pixelWidth = Math.max(1, Math.round(window.innerWidth * window.devicePixelRatio));
       const pixelHeight = Math.max(1, Math.round(window.innerHeight * window.devicePixelRatio));
-      const recordingScale = Math.min(1, 1280 / Math.max(pixelWidth, pixelHeight));
+      const recordingScale = Math.min(1, 960 / Math.max(pixelWidth, pixelHeight));
       const recordingWidth = Math.max(2, Math.floor(pixelWidth * recordingScale / 2) * 2);
       const recordingHeight = Math.max(2, Math.floor(pixelHeight * recordingScale / 2) * 2);
       const displayStream = await navigator.mediaDevices.getDisplayMedia({
         video: {
-          frameRate: { ideal: 24, max: 24 },
+          frameRate: { ideal: 15, max: 15 },
           width: { ideal: recordingWidth, max: recordingWidth },
           height: { ideal: recordingHeight, max: recordingHeight }
         },
@@ -748,6 +761,7 @@ function GuestApp() {
         displayStream,
         width: recordingWidth,
         height: recordingHeight,
+        frameRate: 15,
         getCameraStream: () => streamRef.current,
         isReaction: () => recordingReactionRef.current,
         getResultImage: () => recordingResultRef.current,
@@ -786,7 +800,7 @@ function GuestApp() {
       const mimeType = pickRecorderMimeType();
       const recorder = new MediaRecorder(merged, {
         ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: 5_000_000,
+        videoBitsPerSecond: 2_000_000,
         audioBitsPerSecond: 128_000
       });
       recorder.ondataavailable = (event) => {
@@ -1497,6 +1511,11 @@ function GuestApp() {
         // Print failures are reported by the main process only to admin.
         setPrintedPreview(result.dataUrl ?? dataUrl);
         if (result.saved) {
+          if (uploadSession) await window.photoBooth.updatePhotoGalleryUrl(result.saved.path, uploadGalleryUrl, {
+            photoNumber: uploadSession.ticket.queue_number,
+            eventId: settings.eventId,
+            ticketId: uploadSession.ticket.id
+          });
           setPrintedNumber(displayedPhotoNumber(result.saved.name, uploadSession));
           pendingGalleryUploadRef.current = { settings, session: uploadSession, finalPath: result.saved.path };
           scheduleSessionVideoOutro(result.saved.uploadPath || result.saved.path);
@@ -1510,6 +1529,10 @@ function GuestApp() {
         dataUrl,
         kind: 'final',
         filenamePrefix: 'final',
+        photoNumber: uploadSession?.ticket.queue_number,
+        eventId: uploadSession ? settings.eventId : undefined,
+        ticketId: uploadSession?.ticket.id,
+        galleryUrl: uploadGalleryUrl || undefined,
         templateId: layout.id,
         designId: design.id,
         paperSize: layout.paperSize,
@@ -1565,6 +1588,7 @@ function GuestApp() {
     try {
       setUploadMessage('Gallery upload is running in background...');
       await window.photoBooth.uploadFinalGallery({
+        photoNumber: session.ticket.queue_number,
         ticketId: session.ticket.id,
         galleryUrl: session.galleryUrl,
         finalPath,
@@ -2751,6 +2775,8 @@ function AdminApp() {
   const [elevenLabs, setElevenLabs] = useState<PoseNarrationSettings>(ELEVENLABS_DEFAULTS);
   const [elevenLabsApiKey, setElevenLabsApiKey] = useState('');
   const [gallerySearch, setGallerySearch] = useState('');
+  const [syncingGalleryNumbers, setSyncingGalleryNumbers] = useState(false);
+  const [galleryNumberMessage, setGalleryNumberMessage] = useState('');
   const [cameraCapabilities, setCameraCapabilities] = useState<CameraCapabilitiesMap>({});
   const [cameraDefaultControls, setCameraDefaultControls] = useState<CameraControlSettings>({});
   const [selectedAdminTemplateId, setSelectedAdminTemplateId] = useState('');
@@ -2868,9 +2894,7 @@ function AdminApp() {
 
   const latestFinal = useMemo(() => gallery.finals[0], [gallery]);
   const filteredFinals = useMemo(() => {
-    const query = gallerySearch.trim().toLowerCase();
-    if (!query) return gallery.finals;
-    return gallery.finals.filter((photo) => photoNumber(photo.name).includes(query) || photo.name.toLowerCase().includes(query));
+    return searchGalleryPhotos(gallery.finals, gallerySearch);
   }, [gallery.finals, gallerySearch]);
 
   if (!settings) return <main className="admin-shell"><p>Loading</p></main>;
@@ -4348,13 +4372,27 @@ function AdminApp() {
         {tab === 'gallery' && (
           <AdminSection>
             <label>
-              Search photo number
-              <input value={gallerySearch} onChange={(event) => setGallerySearch(event.target.value)} placeholder="Example: 12" />
+              Search online photo number
+              <input type="search" value={gallerySearch} onChange={(event) => setGallerySearch(event.target.value)} placeholder="Example: 12 or Photo #12" />
             </label>
+            <p className="muted">{filteredFinals.length} of {gallery.finals.length} photos. Repeated numbers show every matching photo; use the time and local file to choose.</p>
             <div className="admin-actions">
+              {gallerySearch && <button onClick={() => setGallerySearch('')}>Clear search</button>}
               <button onClick={refreshGallery}><RefreshCw size={16} />Refresh gallery</button>
+              <button disabled={syncingGalleryNumbers} onClick={async () => {
+                setSyncingGalleryNumbers(true);
+                setGalleryNumberMessage('Checking older photos against their online galleries...');
+                try {
+                  const result = await window.photoBooth.syncGalleryNumbers();
+                  await refreshGallery();
+                  setGalleryNumberMessage(`Updated ${result.updated} photos. ${result.unresolved} could not be matched; their local filenames are shown.`);
+                } catch (error) {
+                  setGalleryNumberMessage(error instanceof Error ? error.message : 'Could not sync photo numbers.');
+                } finally { setSyncingGalleryNumbers(false); }
+              }}><RefreshCw size={16} />{syncingGalleryNumbers ? 'Syncing numbers...' : 'Sync older photo numbers'}</button>
             </div>
-            <GalleryList title="Finals" photos={filteredFinals} settings={settings} onChanged={refreshGallery} />
+            {galleryNumberMessage && <p role="status" className="muted">{galleryNumberMessage}</p>}
+            <GalleryList title="Finals" photos={filteredFinals} settings={settings} onChanged={refreshGallery} searching={Boolean(gallerySearch.trim())} />
           </AdminSection>
         )}
       </section>
@@ -4659,20 +4697,23 @@ function GalleryList({
   title,
   photos,
   settings,
-  onChanged
+  onChanged,
+  searching = false
 }: {
   title: string;
   photos: SavedPhoto[];
   settings: AppSettings;
   onChanged: () => Promise<void>;
+  searching?: boolean;
 }) {
+  const duplicates = useMemo(() => duplicatePhotoNumbers(photos), [photos]);
   return (
     <div className="gallery-list">
       <h2>{title}</h2>
-      {photos.length === 0 && <p className="muted">No photos yet.</p>}
+      {photos.length === 0 && <p className="muted">{searching ? 'No matching photo number. Try another number or sync older photo numbers.' : 'No photos yet.'}</p>}
       <div className="gallery-card-grid">
         {photos.map((photo) => (
-          <GalleryCard key={photo.path} photo={photo} settings={settings} onChanged={onChanged} />
+          <GalleryCard key={photo.path} photo={photo} settings={settings} onChanged={onChanged} duplicate={photo.photoNumber != null && duplicates.has(photo.photoNumber)} />
         ))}
       </div>
     </div>
@@ -4691,11 +4732,13 @@ async function printSavedPhoto(imagePath: string, printerName?: string) {
 function GalleryCard({
   photo,
   settings,
-  onChanged
+  onChanged,
+  duplicate = false
 }: {
   photo: SavedPhoto;
   settings: AppSettings;
   onChanged: () => Promise<void>;
+  duplicate?: boolean;
 }) {
   const [imageSrc, setImageSrc] = useState('');
   const [orientation, setOrientation] = useState<'portrait' | 'landscape'>(
@@ -4736,8 +4779,11 @@ function GalleryCard({
       </div>
       <div className="gallery-card-footer">
         <div className="gallery-card-text">
-          <strong title={photo.name}>{photo.name}</strong>
+          <strong title={galleryPhotoLabel(photo)}>{galleryPhotoLabel(photo)}</strong>
+          {duplicate && <span className="gallery-duplicate">Repeated number — check time and file</span>}
           <span>{new Date(photo.createdAt).toLocaleString()}</span>
+          <span title={photo.name}>File: {photo.name}</span>
+          {photo.photoNumber == null && <span>Online number not linked</span>}
         </div>
         <div className="gallery-card-actions">
           <button title="Open" aria-label={`Open ${photo.name}`} onClick={() => window.photoBooth.openFile(photo.path)}>
@@ -4858,8 +4904,8 @@ function CameraControlPanel({
 
 const drawCameraViewToCanvas = (video: HTMLVideoElement, width: number, height: number, settings: AppSettings, targetCanvas?: HTMLCanvasElement) => {
   const canvas = targetCanvas ?? document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return canvas;
   const sourceWidth = video.videoWidth || width;
@@ -4872,12 +4918,14 @@ const drawCameraViewToCanvas = (video: HTMLVideoElement, width: number, height: 
   const drawWidth = sourceWidth * scale;
   const drawHeight = sourceHeight * scale;
 
+  ctx.save();
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, width, height);
   ctx.translate(width / 2, height / 2);
   ctx.rotate((rotation * Math.PI) / 180);
   if (settings.mirrorPreview) ctx.scale(-1, 1);
   ctx.drawImage(video, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
+  ctx.restore();
   return canvas;
 };
 

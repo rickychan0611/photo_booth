@@ -2,6 +2,7 @@ type RecordingOptions = {
   displayStream: MediaStream;
   width: number;
   height: number;
+  frameRate?: number;
   getCameraStream: () => MediaStream | null;
   isReaction: () => boolean;
   getResultImage: () => string;
@@ -27,6 +28,8 @@ export async function createSessionRecordingStream(options: RecordingOptions) {
   let resultSource = '';
   let resultImage: HTMLImageElement | null = null;
   let lastCameraFrame: HTMLCanvasElement | null = null;
+  const frameRate = options.frameRate ?? 15;
+  let displayReleased = false;
   const cleanup = () => {
     window.clearInterval(timer);
     for (const video of [display, camera]) { video.pause(); video.srcObject = null; }
@@ -36,16 +39,24 @@ export async function createSessionRecordingStream(options: RecordingOptions) {
   try {
     await display.play();
     const draw = () => {
-      const cameraStream = options.getCameraStream();
-      if (camera.srcObject !== cameraStream) {
-        camera.srcObject = cameraStream;
-        if (cameraStream) void camera.play().catch(() => undefined);
-      }
       context.fillStyle = '#000';
       context.fillRect(0, 0, canvas.width, canvas.height);
       if (!options.isReaction()) {
         if (display.readyState >= 2) context.drawImage(display, 0, 0, canvas.width, canvas.height);
         return;
+      }
+      // Screen capture is no longer used after reveal. Release it and only
+      // start the second camera playback when the reaction actually needs it.
+      if (!displayReleased) {
+        displayReleased = true;
+        display.pause();
+        display.srcObject = null;
+        options.displayStream.getTracks().forEach(track => track.stop());
+      }
+      const cameraStream = options.getCameraStream();
+      if (camera.srcObject !== cameraStream) {
+        camera.srcObject = cameraStream;
+        if (cameraStream) void camera.play().catch(() => undefined);
       }
       if (camera.readyState >= 2 && camera.videoWidth > 0) lastCameraFrame = options.drawCameraFrame(camera);
       if (lastCameraFrame) context.drawImage(lastCameraFrame, 0, 0, canvas.width, canvas.height);
@@ -82,8 +93,8 @@ export async function createSessionRecordingStream(options: RecordingOptions) {
       }
     };
     draw();
-    stream = canvas.captureStream(24);
-    timer = window.setInterval(draw, 1000 / 24);
+    stream = canvas.captureStream(frameRate);
+    timer = window.setInterval(draw, 1000 / frameRate);
     return { stream, cleanup };
   } catch (error) {
     cleanup();

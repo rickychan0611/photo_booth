@@ -105,7 +105,7 @@ test('saving, restart gallery listing, upload selection, legacy fallback and mis
     imageExtensionFromDataUrl: () => '.png', dataUrlToBuffer: url => Buffer.from(url.split(',')[1], 'base64'),
     writeThumbnail: async () => {}, lastFinalPath: '', normalizePrinterName: value => value,
     fileExists: async file => !!await fsp.stat(file).catch(() => false),
-    galleryUploadStatus: { active: 0 }, setGalleryUploadStatus() {},
+    galleryUploadStatus: { active: 0 }, setGalleryUploadStatus() {}, photoMetadataUpdates: new Map(),
     compressedJpegFromFile: file => { const png = PNG.sync.read(fs.readFileSync(file)); return { width: png.width, height: png.height }; },
     uploadGalleryBuffer: async (_, __, upload) => uploads.push(upload),
     completeBackgroundBoothSession: async () => {}, publicWebUrl: (_, url) => url,
@@ -133,11 +133,13 @@ test('saving, restart gallery listing, upload selection, legacy fallback and mis
     assert.equal(gallery.finals[0].path, saved.path);
     assert.equal(gallery.finals[0].printerName, 'DS-RX1-HalfCut');
     assert.equal(gallery.finals[0].uploadPath, saved.uploadPath);
-    assert.equal((await restarted.uploadFinalPhotoInBackground({ finalPath: saved.path, ticketId: 'ticket', galleryUrl: '/gallery' })).ok, true);
+    assert.equal((await restarted.uploadFinalPhotoInBackground({ finalPath: saved.path, ticketId: 'ticket', galleryUrl: '/gallery', photoNumber: 77 })).ok, true);
     assert.deepEqual(uploads.map(item => [item.kind, item.width, item.height]), [['layout', 600, 1800], ['thumbnail', 600, 1800]]);
     const metadata = await restarted.readFinalMetadata(saved.path);
     assert.equal(metadata.galleryUrl, '/gallery');
     assert.equal(metadata.paperSize, '2x6');
+    assert.equal(metadata.photoNumber, 77);
+    assert.equal((await restarted.listGallery()).finals[0].photoNumber, 77);
     uploads.length = 0;
     const legacyPath = path.join(folder, 'finals', 'legacy.png');
     await fsp.writeFile(legacyPath, PNG.sync.write(sheet));

@@ -24,10 +24,10 @@ app.whenReady().then(async () => {
       return { canvas, stream: canvas.captureStream(24), timer };
     };
     const display = source('blue'), camera = source('red'), replacement = source('lime');
-    let currentCamera = camera.stream, reaction = false, resultImage = '';
+    let currentCamera = camera.stream, reaction = false, resultImage = '', cameraReads = 0;
     const output = await exports.createSessionRecordingStream({
       displayStream: display.stream, width: 240, height: 360,
-      getCameraStream: () => currentCamera, isReaction: () => reaction,
+      getCameraStream: () => { cameraReads++; return currentCamera; }, isReaction: () => reaction,
       getResultImage: () => resultImage,
       drawCameraFrame: video => {
         const canvas = document.createElement('canvas'); canvas.width = 240; canvas.height = 360;
@@ -47,8 +47,11 @@ app.whenReady().then(async () => {
       throw new Error('Video frame did not reach the expected color: ' + sample(x, y));
     };
     const screenBefore = await waitForColor(100, 100, [0, 0, 255]);
+    const cameraReadsBeforeReaction = cameraReads;
+    const recordingFrameRate = output.stream.getVideoTracks()[0].getSettings().frameRate;
     reaction = true;
     const guests = await waitForColor(100, 100, [255, 0, 0]), loadingInset = sample(220, 330);
+    const displayReleasedAtReaction = display.stream.getTracks().every(track => track.readyState === 'ended');
     const photo = document.createElement('canvas'); photo.width = 200; photo.height = 600;
     const photoContext = photo.getContext('2d');
     photoContext.fillStyle = 'yellow'; photoContext.fillRect(0, 0, 200, 600);
@@ -64,10 +67,13 @@ app.whenReady().then(async () => {
     const cameraStillLive = replacement.stream.getTracks().every(track => track.readyState === 'live');
     for (const item of [display, camera, replacement]) { clearInterval(item.timer); item.stream.getTracks().forEach(track => track.stop()); }
     video.pause(); video.srcObject = null;
-    return { screenBefore, guests, loadingInset, resultTop, resultBottom, enlargedInset, reconnectedGuests, displayEnded, outputEnded, cameraStillLive };
+    return { screenBefore, guests, loadingInset, resultTop, resultBottom, enlargedInset, reconnectedGuests, displayEnded, outputEnded, cameraStillLive, cameraReadsBeforeReaction, recordingFrameRate, displayReleasedAtReaction };
   })()`);
   const matches = (actual, expected) => assert.ok(actual.every((value, index) => Math.abs(value - expected[index]) <= 3), `${actual} should match ${expected} within video color conversion tolerance`);
   matches(result.screenBefore, [0, 0, 255]);
+  assert.equal(result.cameraReadsBeforeReaction, 0, 'screen recording does not start a second camera playback');
+  assert.equal(result.recordingFrameRate, 15, 'recording frame rate is bounded for low-end laptops');
+  assert.ok(result.displayReleasedAtReaction, 'unused screen capture stops at reaction');
   matches(result.guests, [255, 0, 0]);
   assert.ok(result.loadingInset[0] < 60 && result.loadingInset[1] < 3 && result.loadingInset[2] < 3, 'loading panel hides the blue screen');
   matches(result.resultTop, [255, 255, 0]);

@@ -1,5 +1,6 @@
 import { duplicateStripBitmap, printerForPaperSize, DEFAULT_SIZE_PRINTERS } from './stripPrinting';
 import { PrintFailures } from './printFailures';
+import { recoverGalleryNumbers } from './galleryNumbers';
 import { modeAudioDefaults, NORMAL_PHOTO_MESSAGE, POSE_CATEGORY_NARRATION } from './sessionMode';
 import { normalizePoseGuide } from './poseTypes';
 import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, nativeImage, session, shell } from 'electron';
@@ -853,7 +854,10 @@ async function listGallery(): Promise<Gallery> {
             designId: metadata.designId,
             printerName: metadata.printerName ? normalizePrinterName(metadata.printerName) : undefined,
             galleryUrl: metadata.galleryUrl,
-            phoneNumber: metadata.phoneNumber
+            phoneNumber: metadata.phoneNumber,
+            photoNumber: metadata.photoNumber,
+            eventId: metadata.eventId,
+            ticketId: metadata.ticketId
           };
         })
     );
@@ -864,6 +868,20 @@ async function listGallery(): Promise<Gallery> {
     originals: await readDir('originals', 'original'),
     finals: await readDir('finals', 'final')
   };
+}
+
+let galleryNumberSync: Promise<{ updated: number; unresolved: number }> | null = null;
+async function syncGalleryNumbers() {
+  if (galleryNumberSync) return galleryNumberSync;
+  galleryNumberSync = (async () => {
+    const gallery = await listGallery();
+    return recoverGalleryNumbers(gallery.finals, async url => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      return parseJsonResponse(response);
+    }, updatePhotoMetadata);
+  })();
+  try { return await galleryNumberSync; }
+  finally { galleryNumberSync = null; }
 }
 
 function dataUrlToBuffer(dataUrl: string): Buffer {
@@ -1702,6 +1720,9 @@ async function writePhotoMetadata(filePath: string, request: SaveImageRequest) {
   if (request.kind !== 'final') return;
   const metadata = {
     name: path.basename(filePath),
+    photoNumber: request.photoNumber,
+    eventId: request.eventId,
+    ticketId: request.ticketId,
     paperSize: request.paperSize,
     uploadPath: request.uploadPath,
     templateId: request.templateId ?? '',
@@ -1715,23 +1736,32 @@ async function writePhotoMetadata(filePath: string, request: SaveImageRequest) {
   await fs.writeFile(filePath.replace(/\.(png|jpe?g)$/i, '.json'), `${JSON.stringify(metadata, null, 2)}${os.EOL}`, 'utf8');
 }
 
+const photoMetadataUpdates = new Map<string, Promise<boolean>>();
 async function updatePhotoMetadata(filePath: string, partial: Record<string, unknown>) {
   if (!filePath) return false;
   const metadataPath = filePath.replace(/\.(png|jpe?g)$/i, '.json');
-  let metadata: Record<string, unknown> = {};
-  try {
-    metadata = JSON.parse(await fs.readFile(metadataPath, 'utf8')) as Record<string, unknown>;
-  } catch {
-    metadata = { name: path.basename(filePath), createdAt: new Date().toISOString() };
-  }
-  metadata = { ...metadata, ...partial };
-  await fs.writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}${os.EOL}`, 'utf8');
-  return true;
+  // Phone submission, upload completion, and number sync can finish together.
+  // Serialize their read/merge/write so one cannot discard another's fields.
+  const previous = photoMetadataUpdates.get(metadataPath) ?? Promise.resolve(true);
+  const update = previous.catch(() => false).then(async () => {
+    let metadata: Record<string, unknown>;
+    try {
+      metadata = JSON.parse(await fs.readFile(metadataPath, 'utf8')) as Record<string, unknown>;
+    } catch {
+      metadata = { name: path.basename(filePath), createdAt: new Date().toISOString() };
+    }
+    metadata = { ...metadata, ...partial };
+    await fs.writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}${os.EOL}`, 'utf8');
+    return true;
+  });
+  photoMetadataUpdates.set(metadataPath, update);
+  try { return await update; }
+  finally { if (photoMetadataUpdates.get(metadataPath) === update) photoMetadataUpdates.delete(metadataPath); }
 }
 
-async function updatePhotoGalleryUrl(filePath: string, galleryUrl: string) {
+async function updatePhotoGalleryUrl(filePath: string, galleryUrl: string, identity?: { photoNumber?: number; eventId?: string; ticketId?: string }) {
   if (!filePath || !galleryUrl) return false;
-  return updatePhotoMetadata(filePath, { galleryUrl });
+  return updatePhotoMetadata(filePath, { galleryUrl, ...identity });
 }
 
 async function updatePhotoPhoneNumber(filePath: string, phoneNumber: string) {
@@ -1845,6 +1875,11 @@ async function uploadFinalPhotoInBackground(
 
     const baseName = path.basename(request.finalPath).replace(/\.[^.]+$/, '');
     const metadata = await readFinalMetadata(request.finalPath);
+    await updatePhotoMetadata(request.finalPath, {
+      ...(request.photoNumber != null ? { photoNumber: request.photoNumber } : {}),
+      eventId: metadata.eventId || settings.eventId,
+      ticketId: request.ticketId
+    });
     const uploadPath = metadata.uploadPath || request.finalPath;
     if (metadata.paperSize === '2x6' && !metadata.uploadPath) throw new Error('Strip upload image is missing.');
     const layout = compressedJpegFromFile(uploadPath, 2200, 88);
@@ -3193,8 +3228,8 @@ app.whenReady().then(async () => {
     await fs.unlink(captured.path).catch(() => undefined);
     return { dataUrl, width: captured.width, height: captured.height };
   });
-  ipcMain.handle('image:update-gallery-url', async (_event, filePath: string, galleryUrl: string) => {
-    return updatePhotoGalleryUrl(filePath, galleryUrl);
+  ipcMain.handle('image:update-gallery-url', async (_event, filePath: string, galleryUrl: string, identity?: { photoNumber?: number; eventId?: string; ticketId?: string }) => {
+    return updatePhotoGalleryUrl(filePath, galleryUrl, identity);
   });
   ipcMain.handle('image:update-phone-number', async (_event, filePath: string, phoneNumber: string) => {
     return updatePhotoPhoneNumber(filePath, phoneNumber);
@@ -3203,6 +3238,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('audio:data-url', async (_event, filePath: string) => audioFileToDataUrl(filePath));
   ipcMain.handle('image:size', async (_event, filePath: string) => getImageSize(filePath));
   ipcMain.handle('gallery:list', listGallery);
+  ipcMain.handle('gallery:sync-numbers', syncGalleryNumbers);
   ipcMain.handle('gallery:upload-final', async (_event, request: BackgroundGalleryUploadRequest) => {
     void uploadFinalPhotoInBackground(request);
     return { ok: true, galleryUrl: request.galleryUrl };

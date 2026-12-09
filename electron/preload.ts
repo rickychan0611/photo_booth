@@ -154,13 +154,14 @@ const api = {
   canonReleaseFocus: () => ipcRenderer.invoke('canon:release-focus') as Promise<void>,
   canonCapture: (crop: CanonStillCrop) =>
     ipcRenderer.invoke('canon:capture', crop) as Promise<{ dataUrl: string; width: number; height: number }>,
-  updatePhotoGalleryUrl: (filePath: string, galleryUrl: string) =>
-    ipcRenderer.invoke('image:update-gallery-url', filePath, galleryUrl) as Promise<boolean>,
+  updatePhotoGalleryUrl: (filePath: string, galleryUrl: string, identity?: { photoNumber?: number; eventId?: string; ticketId?: string }) =>
+    ipcRenderer.invoke('image:update-gallery-url', filePath, galleryUrl, identity) as Promise<boolean>,
   updatePhotoPhoneNumber: (filePath: string, phoneNumber: string) =>
     ipcRenderer.invoke('image:update-phone-number', filePath, phoneNumber) as Promise<boolean>,
   getImageDataUrl: (filePath: string) => ipcRenderer.invoke('image:data-url', filePath) as Promise<string>,
   getAudioDataUrl: (filePath: string) => ipcRenderer.invoke('audio:data-url', filePath) as Promise<string>,
   listGallery: () => ipcRenderer.invoke('gallery:list') as Promise<Gallery>,
+  syncGalleryNumbers: () => ipcRenderer.invoke('gallery:sync-numbers') as Promise<{ updated: number; unresolved: number }>,
   uploadFinalGallery: (request: BackgroundGalleryUploadRequest) =>
     ipcRenderer.invoke('gallery:upload-final', request) as Promise<BackgroundGalleryUploadResult>,
   saveSessionVideo: (request: SaveVideoRequest) =>

@@ -408,7 +408,11 @@ class Camera:
 
     def live_view_frame(self) -> bytes:
         """Download one EVF JPEG. An empty result means the next frame is not ready yet."""
-        self.connect()
+        # Download itself reports a disconnected USB device. Calling connect()
+        # here also reads a camera property on every frame, adding a synchronous
+        # USB round trip to the live mirror. Explicit connect still probes health.
+        if not self.ready:
+            self.connect()
         sdk = self.sdk
         stream = c_void_p()
         evf_image = c_void_p()

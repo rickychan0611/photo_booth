@@ -73,6 +73,22 @@ class CanonRecoveryTests(unittest.TestCase):
         self.assertEqual(sdk.closed, 0)
         self.assertEqual(sdk.opened, 0)
 
+    def test_live_frames_do_not_probe_camera_properties(self):
+        sdk = FakeSdk(0)
+        camera = self.camera(sdk)
+        camera.connect = lambda: self.fail("Live frame must reuse the open session")
+        sdk.EdsGetPropertyData = lambda *_args: self.fail("Unexpected per-frame USB property read")
+        sdk.EdsDownloadEvfImage = lambda *_args: canon.EDS_ERR_OBJECT_NOTREADY
+        for _ in range(24):
+            self.assertEqual(camera.live_view_frame(), b"")
+
+    def test_live_frame_disconnect_is_reported_for_recovery(self):
+        sdk = FakeSdk(0)
+        camera = self.camera(sdk)
+        sdk.EdsDownloadEvfImage = lambda *_args: 0x000000C1
+        with self.assertRaisesRegex(RuntimeError, "0x000000c1"):
+            camera.live_view_frame()
+
     def test_failed_focus_is_released_and_flags_reset_even_if_release_fails(self):
         sdk = FakeSdk(0)
         camera = self.camera(sdk)

@@ -645,15 +645,19 @@ export function installMockApi() {
         paperSize,
         uploadPath,
         printerName: settings.sizePrinters[paperSize],
-        phoneNumber: request.phoneNumber
+        phoneNumber: request.phoneNumber,
+        photoNumber: request.photoNumber,
+        eventId: request.eventId,
+        ticketId: request.ticketId,
+        galleryUrl: request.galleryUrl
       };
       if (request.kind === 'original') gallery.originals.unshift(saved);
       if (request.kind === 'final') gallery.finals.unshift(saved);
       return { name, path: name, paperSize, uploadPath };
     },
-    updatePhotoGalleryUrl: async (filePath: string, galleryUrl: string) => {
+    updatePhotoGalleryUrl: async (filePath: string, galleryUrl: string, identity) => {
       const photo = gallery.finals.find((item) => item.path === filePath);
-      if (photo) photo.galleryUrl = galleryUrl;
+      if (photo) Object.assign(photo, { galleryUrl, ...identity });
       return true;
     },
     updatePhotoPhoneNumber: async (filePath: string, phoneNumber: string) => {
@@ -668,11 +672,14 @@ export function installMockApi() {
       ? `/project-assets/${filePath.slice('project-asset:'.length).replace(/^[/\\]+/, '')}`
       : localStorage.getItem(filePath) ?? '',
     listGallery: async () => gallery,
+    syncGalleryNumbers: async () => ({ updated: 0, unresolved: gallery.finals.filter(photo => photo.photoNumber == null).length }),
     uploadFinalGallery: async (request) => {
       const photo = gallery.finals.find((item) => item.path === request.finalPath);
       const galleryUrl = `http://localhost:3000${request.galleryUrl}`;
       if (photo) {
         photo.galleryUrl = galleryUrl;
+        photo.photoNumber = request.photoNumber;
+        photo.ticketId = request.ticketId;
         photo.phoneNumber = request.phoneNumber;
       }
       return { ok: true, galleryUrl };

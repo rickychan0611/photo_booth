@@ -322,6 +322,9 @@ export type PrintCalibrationSettings = {
 };
 
 export type SavedPhoto = {
+  photoNumber?: number;
+  eventId?: string;
+  ticketId?: string;
   paperSize?: '4x6' | '2x6';
   uploadPath?: string;
   name: string;
@@ -343,6 +346,9 @@ export type Gallery = {
 };
 
 export type SaveImageRequest = {
+  photoNumber?: number;
+  eventId?: string;
+  ticketId?: string;
   paperSize?: '4x6' | '2x6';
   uploadPath?: string;
   dataUrl: string;
@@ -373,6 +379,7 @@ export type WebPhotoAssetUpload = {
 };
 
 export type BackgroundGalleryUploadRequest = {
+  photoNumber?: number;
   ticketId: string;
   galleryUrl: string;
   finalPath: string;
