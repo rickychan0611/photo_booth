@@ -142,14 +142,6 @@ button:disabled {
   transform: translate(-50%, -50%) rotate(270deg) scaleX(-1);
 }
 
-.welcome-live-scrim {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  background: rgba(0, 0, 0, 0.48);
-  pointer-events: none;
-}
-
 .welcome-brand-stack {
   position: absolute;
   left: 50%;
@@ -169,7 +161,7 @@ button:disabled {
   top: 38%;
   z-index: 3;
   transform: translate(-50%, -50%);
-  background: rgba(255, 255, 255, 0.5);
+  background: rgba(190, 190, 190, 0.5);
   color: #fff;
   border-color: rgba(255, 255, 255, 0.7);
   backdrop-filter: blur(6px);
@@ -341,7 +333,7 @@ button:disabled {
   }
 
   .welcome-start-button.kiosk-button:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.5);
+    background: rgba(190, 190, 190, 0.5);
     color: #fff;
   }
 
