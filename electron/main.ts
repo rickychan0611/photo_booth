@@ -11,7 +11,7 @@ import { exec } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import crypto from 'node:crypto';
 import ffmpegStatic from 'ffmpeg-static';
-import { enqueueVideoJob, runVideoProcess, sessionVideoOutroArgs } from './videoProcessing';
+import { enqueueVideoJob, runVideoProcess, sessionVideoOutroArgs, setGuestBusy, waitForVideoWindow } from './videoProcessing';
 import { captureCanonStill, connectCanon, getCanonLiveViewFrame, prepareCanonCapture, releaseCanonFocus, stopCanonService } from './canon';
 import { exportNarrationSettings, importNarrationSettings, generateElevenLabsSpeech, listStoredPoses, registerPoseStorage, replaceStoredPoses } from './poseStorage';
 import { registerPoseAi } from './poseAi';
@@ -774,6 +774,7 @@ async function createWindow(kind: AppWindowKind, extraQuery = '') {
 
   await win.loadURL(windowUrl(kind, extraQuery));
   win.webContents.on('render-process-gone', (_event, details) => {
+    if (guestWindow === win) setGuestBusy(false);
     console.error(`[${kind} renderer] stopped: ${details.reason}`);
   });
   if (kind === 'guest') guestWindow = win;
@@ -783,7 +784,10 @@ async function createWindow(kind: AppWindowKind, extraQuery = '') {
     win.on('leave-full-screen', notifyGuestFullscreen);
   }
   win.on('closed', () => {
-    if (kind === 'guest') guestWindow = null;
+    if (kind === 'guest' && guestWindow === win) {
+      guestWindow = null;
+      setGuestBusy(false);
+    }
     if (kind === 'admin') {
       adminWindow = null;
       guestWindow?.close();
@@ -2058,6 +2062,7 @@ async function uploadSessionVideoInBackground(
       throw new Error('Web API, event ID, or booth secret is missing.');
     }
     const uploadPath = await prepareVideoForUpload(request.videoPath);
+    await waitForVideoWindow();
     const uploadIsTemporary = uploadPath !== request.videoPath;
     const buffer = await fs.readFile(uploadPath);
     if (uploadIsTemporary) await fs.rm(uploadPath, { force: true });
@@ -2067,6 +2072,7 @@ async function uploadSessionVideoInBackground(
     const filename = `${path.parse(request.videoPath).name}.mp4`;
     let lastUploadError: unknown = null;
     for (let attempt = 1; attempt <= VIDEO_UPLOAD_MAX_ATTEMPTS; attempt += 1) {
+      await waitForVideoWindow();
       setGalleryUploadStatus({
         state: 'uploading',
         message: `Uploading ${filename} (${attempt}/${VIDEO_UPLOAD_MAX_ATTEMPTS})...`,
@@ -3249,6 +3255,9 @@ app.whenReady().then(async () => {
   ipcMain.handle('gallery:upload-final', async (_event, request: BackgroundGalleryUploadRequest) => {
     void uploadFinalPhotoInBackground(request);
     return { ok: true, galleryUrl: request.galleryUrl };
+  });
+  ipcMain.on('video:guest-busy', (event, busy: boolean) => {
+    if (event.sender === guestWindow?.webContents) setGuestBusy(busy);
   });
   ipcMain.handle('video:save-and-transcode', async (_event, request: SaveVideoRequest): Promise<SaveVideoResult> => {
     return saveSessionVideoData(request);

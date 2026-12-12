@@ -288,7 +288,8 @@ const fillImage = (
 const fillImageClipped = (
   ctx: CanvasRenderingContext2D,
   image: HTMLImageElement,
-  slot: TemplateSlot
+  slot: TemplateSlot,
+  mirror = false
 ) => {
   ctx.save();
   ctx.beginPath();
@@ -296,6 +297,7 @@ const fillImageClipped = (
   ctx.clip();
   ctx.translate(slot.x + slot.width / 2, slot.y + slot.height / 2);
   ctx.rotate(((slot.rotation ?? 0) * Math.PI) / 180);
+  if (mirror) ctx.scale(-1, 1);
   const rotated = (slot.rotation ?? 0) === 90 || (slot.rotation ?? 0) === 270;
   const drawWidth = rotated ? slot.height : slot.width;
   const drawHeight = rotated ? slot.width : slot.height;
@@ -359,16 +361,23 @@ export async function createTemplatedPhotoLayer(
   layout: TemplateLayout,
   options: TemplatedPrintImageOptions = {}
 ) {
+  const canvas = await createPhotoCanvas(photoDataUrls, layout, options);
+  return canvas.toDataURL('image/png');
+}
+
+export async function createPhotoCanvas(
+  photoDataUrls: string[],
+  layout: TemplateLayout,
+  options: TemplatedPrintImageOptions & { mirror?: boolean } = {}
+) {
   const normalizedLayout = normalizeTemplateLayoutForClient(layout);
   const { canvas, ctx } = createPrintCanvas(normalizedLayout.orientation, options.maxLongEdge, normalizedLayout.paperSize);
-  const photos = await Promise.all(photoDataUrls.slice(0, normalizedLayout.photoWindows.length).map((dataUrl) => loadImage(dataUrl)));
-
-  normalizedLayout.photoWindows.forEach((slot) => {
+  const photos = await Promise.all(photoDataUrls.slice(0, normalizedLayout.photoWindows.length).map(loadImage));
+  for (const slot of normalizedLayout.photoWindows) {
     const photo = photos[slot.sourceIndex];
-    if (photo) fillImageClipped(ctx, photo, scaleSlotForPrint(slot, normalizedLayout, canvas));
-  });
-
-  return canvas.toDataURL('image/png');
+    if (photo) fillImageClipped(ctx, photo, scaleSlotForPrint(slot, normalizedLayout, canvas), options.mirror);
+  }
+  return canvas;
 }
 
 export async function createTemplatedPrintImageFromLayer(

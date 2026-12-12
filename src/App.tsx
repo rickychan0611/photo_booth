@@ -9,7 +9,7 @@ import QRCode from 'qrcode';
 import { ArrowLeft, ArrowUp, Camera, Copy, Download, Expand, ExternalLink, FolderOpen, Globe, Image, Minimize2, Printer, RefreshCw, RotateCw, Settings, SlidersHorizontal, Sparkles, Trash2, X } from 'lucide-react';
 import type { AiPreset, AiProvider, AiQueueItem, AppSettings, AudioCue, BoothSession, CameraControlSettings, CameraRotation, Capture, CloudSyncStatus, Gallery, GalleryUploadStatus, QueueSnapshot, SavedPhoto, TemplateDesign, TemplateLayout, TemplateSlot, TemplateWorkflowSettings } from './types';
 import { detectPhotoSlots, layoutFromDetectedSlots, loadRasterFromFile, renderSlotMapThumbnail } from './templateMap';
-import { createGuideTemplateImage, createTemplatedPhotoLayer, createTemplatedPrintImageFromLayer, getPrimarySlot, MAX_PHOTOS_TO_TAKE, normalizePhotosToTake, normalizeTemplateLayoutForClient, normalizeTemplateWorkflow, templateDimensions } from './template';
+import { createGuideTemplateImage, createPhotoCanvas, getPrimarySlot, MAX_PHOTOS_TO_TAKE, normalizePhotosToTake, normalizeTemplateLayoutForClient, normalizeTemplateWorkflow, templateDimensions } from './template';
 import {
   getCameraVideoStyle,
   SOFTWARE_CAMERA_DEFAULT,
@@ -231,17 +231,23 @@ function GuestApp() {
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const [isSessionRecording, setIsSessionRecording] = useState(false);
   const [finalResultVisible, setFinalResultVisible] = useState(false);
+
+  // Protect the live feed through the four-second reaction, then use result/idle time.
+  const videoWindowOpen = step === 'welcome' || step === 'queue' ||
+    (step === 'thanks' && finalResultVisible && !showPhoneEntry && !isFinalPreparing && !isSessionRecording);
+  useEffect(() => {
+    window.photoBooth.setGuestBusy(!videoWindowOpen);
+  }, [videoWindowOpen]);
+
   const pendingVideoResolveRef = useRef<((path: string | null) => void) | null>(null);
   const recordingReactionRef = useRef(false);
+  const finalCountdownRef = useRef(false);
   const recordingResultRef = useRef('');
   recordingResultRef.current = printedPreview;
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordStreamRef = useRef<MediaStream | null>(null);
   const recordingCleanupRef = useRef<(() => void) | null>(null);
   const pendingVideoSaveRef = useRef<Promise<string | null> | null>(null);
-  const pendingVideoPathRef = useRef<string | null>(null);
-  const pendingVideoTicketIdRef = useRef<string | null>(null);
-  const isUploadingSessionVideoRef = useRef(false);
   const confirmPrintLockRef = useRef(false);
   const thanksVoiceStartedRef = useRef(false);
   const pendingGalleryUploadRef = useRef<{ settings: AppSettings; session: BoothSession | null; finalPath: string } | null>(null);
@@ -737,9 +743,9 @@ function GuestApp() {
   };
 
   // Record the booth screen and microphone, switching to guests' faces at reveal.
-  const startSessionRecording = async (runId: number) => {
+  const startSessionRecording = async (runId: number, layout: TemplateLayout) => {
     if (mediaRecorderRef.current || typeof MediaRecorder === 'undefined') return;
-    const isActive = () => sessionRunRef.current === runId;
+    const isActive = () => sessionRunRef.current === runId && !recordingReactionRef.current && !poseAbortRef.current?.signal.aborted;
     let cleanupComposite: (() => void) | undefined;
     const ownedTracks: MediaStreamTrack[] = [];
     try {
@@ -761,7 +767,6 @@ function GuestApp() {
         displayStream.getTracks().forEach(track => track.stop());
         return;
       }
-      recordingReactionRef.current = false;
       const cameraCanvas = document.createElement('canvas');
       const composite = await createSessionRecordingStream({
         displayStream,
@@ -770,6 +775,8 @@ function GuestApp() {
         frameRate: 15,
         getCameraStream: () => streamRef.current,
         isReaction: () => recordingReactionRef.current,
+        isFinalCountdown: () => finalCountdownRef.current,
+        resultSize: templateDimensions(layout.orientation, layout.paperSize),
         getResultImage: () => recordingResultRef.current,
         drawCameraFrame: video => drawCameraViewToCanvas(video, recordingWidth, recordingHeight, settings!, cameraCanvas)
       });
@@ -814,8 +821,6 @@ function GuestApp() {
       };
       mediaRecorderRef.current = recorder;
       recorder.start(2000);
-      pendingVideoPathRef.current = null;
-      pendingVideoTicketIdRef.current = null;
       pendingVideoSaveRef.current = new Promise(resolve => { pendingVideoResolveRef.current = resolve; });
       setIsSessionRecording(true);
       console.log('[video] session recording started', { mimeType: recorder.mimeType, tracks: merged.getTracks().map((t) => t.kind) });
@@ -881,16 +886,15 @@ function GuestApp() {
   };
 
   useEffect(() => {
-    if (step !== 'thanks' || showPhoneEntry || !finalResultVisible || isFinalPreparing || isAiGenerating || !isSessionRecording) return;
+    if (step !== 'thanks' || showPhoneEntry || !finalResultVisible || isAiGenerating || !isSessionRecording) return;
     const controller = new AbortController();
     void finishSessionReaction(controller.signal);
     return () => controller.abort();
-  }, [step, showPhoneEntry, finalResultVisible, isFinalPreparing, isAiGenerating, isSessionRecording]);
+  }, [step, showPhoneEntry, finalResultVisible, isAiGenerating, isSessionRecording]);
 
   const scheduleSessionVideoOutro = (finalImagePath: string) => {
     const sourceSave = pendingVideoSaveRef.current;
     if (!sourceSave || !settings) return;
-    pendingVideoPathRef.current = null;
     const completedSave = sourceSave.then(async (videoPath) => {
       if (!videoPath) return null;
       try {
@@ -899,42 +903,22 @@ function GuestApp() {
           finalImagePath,
           logoPath: settings.template.logoPath
         });
-        if (pendingVideoSaveRef.current === completedSave) pendingVideoPathRef.current = completed.path;
         console.log('[video] final photo and logo outro added', { path: completed.path });
         return completed.path;
       } catch (error) {
         console.warn('[video] could not add final outro; using the session video.', error);
-        if (pendingVideoSaveRef.current === completedSave) pendingVideoPathRef.current = videoPath;
         return videoPath;
       }
     });
     pendingVideoSaveRef.current = completedSave;
   };
 
-  const flushSessionVideoUpload = async (ticketId?: string) => {
-    if (ticketId) pendingVideoTicketIdRef.current = ticketId;
-    const uploadTicketId = pendingVideoTicketIdRef.current;
-    if (!uploadTicketId || isUploadingSessionVideoRef.current) return;
-    isUploadingSessionVideoRef.current = true;
-    const sourceSave = pendingVideoSaveRef.current;
-    const videoPath = pendingVideoPathRef.current ?? (sourceSave ? await sourceSave : null);
-    if (!videoPath) {
-      isUploadingSessionVideoRef.current = false;
-      return;
-    }
+  const flushSessionVideoUpload = async (ticketId: string, video: Promise<string | null> | null) => {
     try {
-      console.log('[video] starting background upload', { ticketId: uploadTicketId, videoPath });
-      await window.photoBooth.uploadSessionVideo({ ticketId: uploadTicketId, videoPath });
-      if (pendingVideoSaveRef.current === sourceSave) {
-        pendingVideoPathRef.current = null;
-        pendingVideoSaveRef.current = null;
-        pendingVideoTicketIdRef.current = null;
-      }
-      console.log('[video] background upload queued');
+      const videoPath = await video;
+      if (videoPath) await window.photoBooth.uploadSessionVideo({ ticketId, videoPath });
     } catch (error) {
       console.warn('Could not upload session video.', error);
-    } finally {
-      isUploadingSessionVideoRef.current = false;
     }
   };
 
@@ -1046,36 +1030,6 @@ function GuestApp() {
     if (sessionRunRef.current !== runId) return false;
     setCountdown(null);
     return true;
-  };
-
-  const createProcessedPrintImage = async (
-    request: PendingPrint,
-    options: { maxLongEdge?: number } = {}
-  ) => {
-    if (!settings) return '';
-    const layout = templateLayouts.find((item) => item.id === request.templateId);
-    if (!layout) return '';
-    const baseDataUrls = request.indexes
-      .slice(0, layout.photoWindows.length)
-      .map((index) => request.captures[index]?.dataUrl)
-      .filter(Boolean) as string[];
-    if (baseDataUrls.length < layout.photoWindows.length) return '';
-    const photoDataUrls = settings.mirrorPreview
-      ? await Promise.all(baseDataUrls.map(flipPhotoForPrint))
-      : baseDataUrls;
-    const photoLayer = await createTemplatedPhotoLayer(
-      photoDataUrls,
-      layout,
-      options.maxLongEdge ? { maxLongEdge: options.maxLongEdge } : undefined
-    );
-    const templateDataUrl = await window.photoBooth.getImageDataUrl(templateFramePath(request.design));
-    return createTemplatedPrintImageFromLayer(
-      photoLayer,
-      layout,
-      request.design,
-      templateDataUrl,
-      options.maxLongEdge ? { maxLongEdge: options.maxLongEdge } : undefined
-    );
   };
 
   const finalizeSelection = (indexes: number[]) => {
@@ -1294,8 +1248,11 @@ function GuestApp() {
         isActive,
         onRetry: error => { console.warn('Capture camera unavailable; reconnecting.', error); }
       });
+      pendingVideoSaveRef.current = null;
+      recordingReactionRef.current = false;
+      finalCountdownRef.current = false;
       if (design?.videoRecordingEnabled) {
-        await startSessionRecording(runId);
+        void startSessionRecording(runId, layout);
       }
 
       const slotCount = layout.photoWindows.length;
@@ -1347,6 +1304,7 @@ function GuestApp() {
             await poseGuideRef.current?.dismiss();
             await nextPaint();
           }
+          finalCountdownRef.current = shotIndex === takeCount - 1;
           if (!(await runCountdown(runId))) {
             if (settings.canonEnabled) void window.photoBooth.canonReleaseFocus().catch(() => undefined);
             return;
@@ -1433,8 +1391,7 @@ function GuestApp() {
     sourceCaptures: Capture[],
     indexes: number[],
     templateId: string,
-    design: TemplateDesign,
-    processedPrintDataUrl?: string
+    design: TemplateDesign
   ) => {
     if (confirmPrintLockRef.current) return;
     confirmPrintLockRef.current = true;
@@ -1449,8 +1406,7 @@ function GuestApp() {
       setIsBusy(false);
       return;
     }
-    const request = { captures: sourceCaptures, indexes, templateId, design };
-    if (!processedPrintDataUrl && indexes.slice(0, layout.photoWindows.length).some((index) => !sourceCaptures[index]?.dataUrl)) {
+    if (indexes.slice(0, layout.photoWindows.length).some((index) => !sourceCaptures[index]?.dataUrl)) {
       confirmPrintLockRef.current = false;
       setIsBusy(false);
       return;
@@ -1468,13 +1424,13 @@ function GuestApp() {
     setIsFinalPreparing(true);
     setIsAiGenerating(design.usesAi);
     thanksVoiceStartedRef.current = true;
-    const voiceStarted = playAudioCue(settings, 'thanks').catch(error => {
+    void playAudioCue(settings, 'thanks').catch(error => {
       console.warn('Thank-you voice could not play.', error);
     });
     setStep('thanks');
     setIsBusy(false);
 
-    const printFinal = async () => {
+    const prepareGallery = async () => {
       let uploadSession = boothSession;
       let uploadGalleryUrl = sessionGalleryUrl;
       let uploadQrDataUrl = galleryQrDataUrl;
@@ -1498,11 +1454,28 @@ function GuestApp() {
         setGalleryQrDataUrl(uploadQrDataUrl);
       }
 
-      let dataUrl = processedPrintDataUrl || await createProcessedPrintImage(request);
-      if (!dataUrl) return;
-      if (uploadGalleryUrl && uploadQrDataUrl) {
-        dataUrl = await addQrToPrintDataUrl(dataUrl, uploadQrDataUrl);
+      return { uploadSession, uploadGalleryUrl, uploadQrDataUrl };
+    };
+
+    const printFinal = async () => {
+      const photos = indexes.slice(0, layout.photoWindows.length).map(index => sourceCaptures[index].dataUrl);
+      const [canvas, frame, { uploadSession, uploadGalleryUrl, uploadQrDataUrl }] = await Promise.all([
+        createPhotoCanvas(photos, layout, { mirror: settings.mirrorPreview }),
+        window.photoBooth.getImageDataUrl(templateFramePath(design)).then(src => src ? loadDataUrlImage(src) : null),
+        prepareGallery()
+      ]);
+      // Composite behind the photo windows without encoding intermediate PNGs.
+      const ctx = canvas.getContext('2d')!;
+      ctx.save();
+      ctx.globalCompositeOperation = 'destination-over';
+      if (frame) ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+      else {
+        ctx.fillStyle = '#000';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
       }
+      ctx.restore();
+      if (uploadGalleryUrl && uploadQrDataUrl) await drawGalleryQr(canvas, uploadQrDataUrl);
+      const dataUrl = canvas.toDataURL('image/png');
       const printerName = printerForTemplate(settings, layout);
       if (design.usesAi && design.aiPresetId) {
         const result = await window.photoBooth.generateAiFinal({
@@ -1531,6 +1504,7 @@ function GuestApp() {
         setIsFinalPreparing(false);
         return;
       }
+      setPrintedPreview(dataUrl);
       const saved = await window.photoBooth.saveImage({
         dataUrl,
         kind: 'final',
@@ -1544,7 +1518,6 @@ function GuestApp() {
         paperSize: layout.paperSize,
         printerName
       });
-      setPrintedPreview(dataUrl);
       setPrintedNumber(displayedPhotoNumber(saved.name, uploadSession));
       setIsAiGenerating(false);
       console.log('[gallery-upload] final photo saved', { path: saved.path, hasUploadSession: Boolean(uploadSession) });
@@ -1572,8 +1545,6 @@ function GuestApp() {
     };
 
     try {
-      // play() resolves once playback starts, without waiting for the narration to finish.
-      await voiceStarted;
       await printFinal();
     } catch (error) {
       setError(error instanceof Error ? error.message : 'Could not prepare photo.');
@@ -1592,6 +1563,9 @@ function GuestApp() {
     marketingConsentValue?: boolean
   ) => {
     try {
+      // Bind the recording before another guest can start during the photo upload.
+      const video = pendingVideoSaveRef.current;
+      pendingVideoSaveRef.current = null;
       setUploadMessage('Gallery upload is running in background...');
       await window.photoBooth.uploadFinalGallery({
         photoNumber: session.ticket.queue_number,
@@ -1601,7 +1575,7 @@ function GuestApp() {
         phoneNumber,
         marketingConsent: marketingConsentValue
       });
-      void flushSessionVideoUpload(session.ticket.id);
+      void flushSessionVideoUpload(session.ticket.id, video);
       await refreshQueueSnapshot(currentSettings);
     } catch (error) {
       setUploadMessage(error instanceof Error ? `Upload failed: ${error.message}` : 'Upload failed.');
@@ -5035,15 +5009,10 @@ const createGalleryQrCode = (galleryUrl: string) =>
     }
   });
 
-const addQrToPrintDataUrl = async (printDataUrl: string, qrDataUrl: string) => {
-  const [printImage, qrImage] = await Promise.all([loadDataUrlImage(printDataUrl), loadDataUrlImage(qrDataUrl)]);
-  const canvas = document.createElement('canvas');
-  canvas.width = printImage.naturalWidth;
-  canvas.height = printImage.naturalHeight;
+const drawGalleryQr = async (canvas: HTMLCanvasElement, qrDataUrl: string) => {
+  const qrImage = await loadDataUrlImage(qrDataUrl);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('Could not add gallery QR code.');
-  ctx.drawImage(printImage, 0, 0);
-
   const qrSize = Math.max(110, Math.round(Math.min(canvas.width, canvas.height) * 0.06));
   const paddingLeft = Math.round(qrSize * 0.42);
   const paddingBottom = Math.round(qrSize * 0.42);
@@ -5077,8 +5046,6 @@ const addQrToPrintDataUrl = async (printDataUrl: string, qrDataUrl: string) => {
   ctx.fillText(line2, textX, line2Y);
   ctx.strokeText(line1, textX, line1Y);
   ctx.fillText(line1, textX, line1Y);
-
-  return canvas.toDataURL('image/png');
 };
 
 

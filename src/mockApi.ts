@@ -702,6 +702,7 @@ export function installMockApi() {
     },
     getGalleryUploadStatus: async () => ({ state: 'idle', message: 'No active upload.', active: 0 } as const),
     onGalleryUploadStatus: () => () => undefined,
+    setGuestBusy: () => {},
     saveSessionVideo: async () => ({ path: '', name: '' }),
     appendSessionVideoOutro: async (request: { videoPath: string }) => ({ path: request.videoPath, name: request.videoPath }),
     uploadSessionVideo: async () => ({ ok: true }),

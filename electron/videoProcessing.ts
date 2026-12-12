@@ -1,6 +1,24 @@
 import { spawn } from 'node:child_process';
 import os from 'node:os';
 
+// Never interrupt a file in progress. Hold new work until the booth is free.
+let guestBusy: Promise<void> | undefined;
+let resume: (() => void) | undefined;
+
+export function setGuestBusy(busy: boolean) {
+  if (busy && !guestBusy) {
+    guestBusy = new Promise<void>(resolve => { resume = resolve; });
+  } else if (!busy) {
+    guestBusy = undefined;
+    resume?.();
+    resume = undefined;
+  }
+}
+
+export async function waitForVideoWindow() {
+  while (guestBusy) await guestBusy;
+}
+
 let videoQueue: Promise<unknown> = Promise.resolve();
 
 // Include output-name allocation and cleanup in the job, not just encoding.
@@ -10,9 +28,10 @@ export function enqueueVideoJob<T>(job: () => Promise<T>): Promise<T> {
   return result;
 }
 
-export function runVideoProcess(ffmpegPath: string, args: string[]): Promise<void> {
+export async function runVideoProcess(ffmpegPath: string, args: string[]): Promise<void> {
   if (!ffmpegPath) return Promise.reject(new Error('ffmpeg binary not available.'));
-  return new Promise((resolve, reject) => {
+  await waitForVideoWindow();
+  return new Promise<void>((resolve, reject) => {
     const child = spawn(ffmpegPath, [
       '-nostdin', '-filter_threads', '1', '-filter_complex_threads', '1', ...args
     ], { windowsHide: true });

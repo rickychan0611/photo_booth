@@ -12,7 +12,7 @@ require.extensions['.ts'] = (module, filename) => {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true }
   }).outputText, filename);
 };
-const { enqueueVideoJob, runVideoProcess, sessionVideoOutroArgs } = require('../electron/videoProcessing.ts');
+const { setGuestBusy, waitForVideoWindow, enqueueVideoJob, runVideoProcess, sessionVideoOutroArgs } = require('../electron/videoProcessing.ts');
 
 test('background jobs wait their turn and continue after a failure', async () => {
   const events = [];
@@ -70,4 +70,22 @@ test('real session videos keep the photo, optional logo, audio, and 24fps at 720
   } finally {
     fs.rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('video work waits through rapid guest transitions and resumes at idle', async () => {
+  setGuestBusy(true);
+  let started = false;
+  const waiting = waitForVideoWindow().then(() => { started = true; });
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started, false);
+    setGuestBusy(false);
+    setGuestBusy(true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(started, false);
+  } finally {
+    setGuestBusy(false);
+  }
+  await waiting;
+  assert.equal(started, true);
 });

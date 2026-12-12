@@ -5,6 +5,8 @@ type RecordingOptions = {
   frameRate?: number;
   getCameraStream: () => MediaStream | null;
   isReaction: () => boolean;
+  isFinalCountdown: () => boolean;
+  resultSize: { width: number; height: number };
   getResultImage: () => string;
   drawCameraFrame: (video: HTMLVideoElement) => HTMLCanvasElement;
 };
@@ -39,27 +41,28 @@ export async function createSessionRecordingStream(options: RecordingOptions) {
   try {
     await display.play();
     const draw = () => {
-      context.fillStyle = '#000';
-      context.fillRect(0, 0, canvas.width, canvas.height);
-      if (!options.isReaction()) {
+      const reaction = options.isReaction();
+      if (!reaction) {
         if (display.readyState >= 2) context.drawImage(display, 0, 0, canvas.width, canvas.height);
-        return;
-      }
-      // Screen capture is no longer used after reveal. Release it and only
-      // start the second camera playback when the reaction actually needs it.
-      if (!displayReleased) {
+        if (!options.isFinalCountdown()) return;
+      } else if (!displayReleased) {
         displayReleased = true;
         display.pause();
         display.srcObject = null;
         options.displayStream.getTracks().forEach(track => track.stop());
       }
+      // Prime playback on the existing stream during the last countdown only.
       const cameraStream = options.getCameraStream();
       if (camera.srcObject !== cameraStream) {
         camera.srcObject = cameraStream;
         if (cameraStream) void camera.play().catch(() => undefined);
       }
-      if (camera.readyState >= 2 && camera.videoWidth > 0) lastCameraFrame = options.drawCameraFrame(camera);
-      if (lastCameraFrame) context.drawImage(lastCameraFrame, 0, 0, canvas.width, canvas.height);
+      if ((reaction || !lastCameraFrame) && camera.readyState >= 2 && camera.videoWidth > 0) {
+        lastCameraFrame = options.drawCameraFrame(camera);
+      }
+      // Keep the last screen frame intact if playback hasn't delivered a frame yet.
+      if (!reaction || !lastCameraFrame) return;
+      context.drawImage(lastCameraFrame, 0, 0, canvas.width, canvas.height);
 
       // Show only the final image, never the thank-you page or phone entry UI.
       const source = options.getResultImage();
@@ -69,15 +72,16 @@ export async function createSessionRecordingStream(options: RecordingOptions) {
         if (resultImage) resultImage.src = source;
       }
       const ready = resultImage?.complete && resultImage.naturalWidth > 0;
-      const maxWidth = canvas.width * 0.42;
+      const size = ready ? { width: resultImage!.naturalWidth, height: resultImage!.naturalHeight } : options.resultSize;
+      const maxWidth = canvas.width * (size.width > size.height ? 0.75 : 0.42);
       const maxHeight = canvas.height * 0.45;
-      const scale = ready ? Math.min(maxWidth / resultImage!.naturalWidth, maxHeight / resultImage!.naturalHeight) : 1;
-      const width = ready ? resultImage!.naturalWidth * scale : maxWidth;
-      const height = ready ? resultImage!.naturalHeight * scale : maxHeight;
+      const scale = Math.min(maxWidth / size.width, maxHeight / size.height);
+      const width = size.width * scale;
+      const height = size.height * scale;
       const margin = Math.max(8, Math.round(canvas.width * 0.02));
       const left = canvas.width - width - margin;
       const top = canvas.height - height - margin;
-      context.fillStyle = ready ? '#fff' : 'rgba(0, 0, 0, 0.85)';
+      context.fillStyle = ready ? '#fff' : 'rgba(0, 0, 0, 0.10)';
       context.fillRect(left - 2, top - 2, width + 4, height + 4);
       if (ready) {
         context.drawImage(resultImage!, left, top, width, height);

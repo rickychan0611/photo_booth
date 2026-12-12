@@ -169,6 +169,7 @@ const api = {
   syncGalleryNumbers: () => ipcRenderer.invoke('gallery:sync-numbers') as Promise<{ updated: number; unresolved: number }>,
   uploadFinalGallery: (request: BackgroundGalleryUploadRequest) =>
     ipcRenderer.invoke('gallery:upload-final', request) as Promise<BackgroundGalleryUploadResult>,
+  setGuestBusy: (busy: boolean) => ipcRenderer.send('video:guest-busy', busy),
   saveSessionVideo: (request: SaveVideoRequest) =>
     ipcRenderer.invoke('video:save-and-transcode', request) as Promise<SaveVideoResult>,
   appendSessionVideoOutro: (request: { videoPath: string; finalImagePath: string; logoPath?: string }) =>

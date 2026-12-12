@@ -41,7 +41,7 @@ function sessionHarness({ recording = true, fun = false, cancelReaction = false 
   Object.assign(context, {
     settings: { canonEnabled: true }, isBusy: false,
     templateLayouts: [layout], sessionRunRef: ref(0), poseAbortRef: ref(null), pendingDesignRef: ref(null),
-    confirmPrintLockRef: ref(false), modeTransitionRef: ref(false), mediaRecorderRef: ref(null), recordingReactionRef: ref(false),
+    pendingVideoSaveRef: ref(null), confirmPrintLockRef: ref(false), modeTransitionRef: ref(false), mediaRecorderRef: ref(null), recordingReactionRef: ref(false), finalCountdownRef: ref(false),
     selectableTemplates: [layout],
     poseGuideRef: ref({
       play: async pose => { events.push(['pose', pose.id]); return 'completed'; },
@@ -169,7 +169,7 @@ test('video saving, outro and upload wait until the reaction recording is stoppe
   const flush = loadFunction('src/App.tsx', 'flushSessionVideoUpload', context);
   const stop = loadFunction('src/App.tsx', 'stopSessionRecording', context);
   schedule('final.jpg');
-  const uploaded = flush('ticket-1');
+  const uploaded = flush('ticket-1', context.pendingVideoSaveRef.current);
   await Promise.resolve();
   assert.deepEqual(events, []);
   stop();
