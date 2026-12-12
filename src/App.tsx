@@ -1834,7 +1834,6 @@ function GuestApp() {
             playsInline
             muted
           />
-          <div className="welcome-live-scrim" aria-hidden="true" />
           <KioskButton
             className="booth-button primary welcome-start-button"
             onPress={() => {
