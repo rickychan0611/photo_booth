@@ -2906,7 +2906,10 @@ async function performCloudDownload(): Promise<CloudSyncStatus> {
     const materialized = await applyCloudSnapshot(local, remote.payload);
     const cloudLibrary = await applyCloudPoseLibrary(local, remote.payload);
     if (remote.payload.narrationSettings) await importNarrationSettings(remote.payload.narrationSettings);
-    if (cloudLibrary) await replaceStoredPoses(cloudLibrary.poses, cloudLibrary.deletedPoseIds);
+    if (cloudLibrary) {
+      try { await replaceStoredPoses(cloudLibrary.poses, cloudLibrary.deletedPoseIds); }
+      finally { notifyPoseLibraryChanged(); }
+    }
     const saved = await writeSettings(normalizeLoadedSettings(materialized, local));
     const lastSyncedAt = remote.updated_at || new Date().toISOString();
     await writeCloudSyncState({ profileId: cloudProfileId(local), cloudRevision: remote.revision, localFingerprint: cloudFingerprint(saved, await listStoredPoses()), lastSyncedAt });
@@ -2951,8 +2954,12 @@ function runCloudTransfer(direction: 'upload' | 'download') {
   return cloudSyncRunning;
 }
 
+function notifyPoseLibraryChanged() {
+  if (guestWindow && !guestWindow.isDestroyed()) guestWindow.webContents.send('poses:changed');
+}
+
 app.whenReady().then(async () => {
-  registerPoseStorage();
+  registerPoseStorage(notifyPoseLibraryChanged);
   registerPoseAi(readSettings);
   await readSettings();
 
@@ -2961,7 +2968,7 @@ app.whenReady().then(async () => {
   session.defaultSession.setDisplayMediaRequestHandler(
     (_request, callback) => {
       desktopCapturer
-        .getSources({ types: ['window', 'screen'] })
+        .getSources({ types: ['window'], thumbnailSize: { width: 0, height: 0 } })
         .then((sources) => {
           const guestSourceId = guestWindow?.getMediaSourceId();
           const match = guestSourceId ? sources.find((source) => source.id === guestSourceId) : undefined;

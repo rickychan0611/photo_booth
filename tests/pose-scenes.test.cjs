@@ -9,7 +9,35 @@ const photoPromptManifest = require('../src/pose/poses/photo-prompts-rest.json')
 const photoAssets = require('../src/pose/poses/photo-assets.json');
 const { addStep, moveStep, deleteStep, resizeScene, alignStep, moveMarker } = require('../src/pose/editor/operations.ts');
 const { POSE_CATEGORIES, normalizePoseGuide, poseCategories } = require('../electron/poseTypes.ts');
-const { BUNDLED_POSE_LIBRARY, loadPhotoGuideCatalog } = require('../src/pose/repository.ts');
+const { BUNDLED_POSE_LIBRARY, loadPhotoGuideCatalog, loadGuestPoseCatalog, invalidateGuestPoseCatalog } = require('../src/pose/repository.ts');
+
+test('guest pose catalog shares reads and refreshes when an edit lands during loading', async () => {
+  const previousWindow = global.window;
+  const pose = BUNDLED_POSE_LIBRARY[0];
+  let reads = 0;
+  let finishFirst;
+  global.window = { photoBooth: { listPoses: () => {
+    reads++;
+    if (reads === 1) return new Promise(resolve => { finishFirst = resolve; });
+    return Promise.resolve({ poses: [], errors: [], deletedPoseIds: [pose.id] });
+  } } };
+  invalidateGuestPoseCatalog();
+  try {
+    const warmup = loadGuestPoseCatalog();
+    const session = loadGuestPoseCatalog();
+    assert.equal(reads, 1);
+    invalidateGuestPoseCatalog();
+    finishFirst({ poses: [], errors: [] });
+    const [warmed, selected] = await Promise.all([warmup, session]);
+    assert.equal(warmed, selected);
+    assert.ok(!selected.poses.some(candidate => candidate.id === pose.id));
+    assert.equal(await loadGuestPoseCatalog(), selected);
+    assert.equal(reads, 2);
+  } finally {
+    invalidateGuestPoseCatalog();
+    global.window = previousWindow;
+  }
+});
 const libraryOrder = require('../src/pose/poses/library-order.json');
 const { PoseRotation } = require('../src/pose/rotation.ts');
 const solo = () => structuredClone(BUNDLED_SCENES[0]);

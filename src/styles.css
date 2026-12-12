@@ -1249,10 +1249,13 @@ button:disabled {
 }
 
 .style-card-grid {
-  width: 100%;
+  width: min(460px, 100%);
+  container-type: inline-size;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 22px;
+  grid-auto-rows: 1fr;
+  align-items: stretch;
+  gap: 24px;
 }
 
 .design-card-grid {
@@ -1264,16 +1267,16 @@ button:disabled {
 
 .style-card {
   min-width: 0;
-  min-height: 230px;
+  min-height: 0;
   border: 1px solid rgba(255, 255, 255, 0.5);
   background: transparent;
   color: #fff;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 8px;
   justify-items: center;
-  align-content: center;
-  padding: 18px;
+  align-content: start;
+  padding: 8px;
   text-transform: uppercase;
   letter-spacing: 0.12em;
 }
@@ -1290,16 +1293,10 @@ button:disabled {
   outline: none;
 }
 
-.style-card small {
-  color: inherit;
-  opacity: 0.72;
-  font-size: 10px;
-}
-
 .style-card .template-mini,
 .style-card .template-guest-preview {
-  width: min(192px, 100%, calc(40vh * var(--template-preview-ratio, 0.666667)));
-  max-height: 40vh;
+  height: min(288px, 40vh, calc((100cqw - 60px) / 3));
+  width: auto;
 }
 
 .style-card .template-guest-preview img {

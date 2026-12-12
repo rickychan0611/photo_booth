@@ -308,6 +308,17 @@ export function installMockApi() {
   };
 
   window.photoBooth = {
+    onPoseLibraryChanged: callback => {
+      const onStorage = (event: StorageEvent) => {
+        if (event.key === null || event.key.startsWith('pose-library:pose:')) callback();
+      };
+      window.addEventListener('storage', onStorage);
+      window.addEventListener('poses:changed', callback);
+      return () => {
+        window.removeEventListener('storage', onStorage);
+        window.removeEventListener('poses:changed', callback);
+      };
+    },
     listPoses: async () => {
       const poses: PoseScene[] = [], errors: string[] = [];
       const deletedPoseIds: string[] = [];
@@ -327,9 +338,14 @@ export function installMockApi() {
       const valid = validateScene(pose);
       if (!poseCategories(valid).length) throw new Error('Choose a category and use a pose for at least two people.');
       localStorage.setItem(`pose-library:pose:${valid.id}`, JSON.stringify(valid));
+      window.dispatchEvent(new Event('poses:changed'));
       return valid;
     },
-    deletePose: async id => { localStorage.setItem(`pose-library:pose:${id}`, JSON.stringify({ id, deleted: true })); return true; },
+    deletePose: async id => {
+      localStorage.setItem(`pose-library:pose:${id}`, JSON.stringify({ id, deleted: true }));
+      window.dispatchEvent(new Event('poses:changed'));
+      return true;
+    },
     exportPose: async pose => { validateScene(pose); const blob = new Blob([JSON.stringify(pose, null, 2)], { type: 'application/json' }); const url = URL.createObjectURL(blob); const link = document.createElement('a'); link.href = url; link.download = `${pose.id}.json`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); return true; },
     importPoseImage: async () => new Promise(resolve => {
       const input = document.createElement('input'); input.type = 'file'; input.accept = '.webp,image/webp';

@@ -31,3 +31,21 @@ export async function loadPhotoGuideCatalog(): Promise<PoseCatalog> {
   const poses = orderedPhotoGuides(catalog.poses);
   return { poses, errors: catalog.errors };
 }
+
+let guestCatalog: Promise<PoseCatalog> | undefined;
+let guestCatalogVersion = 0;
+
+export function invalidateGuestPoseCatalog() {
+  guestCatalogVersion++;
+  guestCatalog = undefined;
+}
+
+export async function loadGuestPoseCatalog(): Promise<PoseCatalog> {
+  const version = guestCatalogVersion;
+  const pending = guestCatalog ??= loadPhotoGuideCatalog();
+  const catalog = await pending;
+  // A save may have invalidated this read while it was in progress.
+  if (version !== guestCatalogVersion) return loadGuestPoseCatalog();
+  if (pending === guestCatalog && catalog.errors.some(error => error.startsWith('Custom poses unavailable:'))) guestCatalog = undefined;
+  return catalog;
+}

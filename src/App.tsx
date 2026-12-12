@@ -25,7 +25,7 @@ import { PoseGuideOverlay, type PoseGuideHandle } from './pose/PoseGuideOverlay'
 import { GuestPoseCategoryScreen } from './pose/GuestPoseCategoryScreen';
 import { PoseRotation } from './pose/rotation';
 import { slotGeometry } from './pose/scenes';
-import { loadPhotoGuideCatalog } from './pose/repository';
+import { invalidateGuestPoseCatalog, loadGuestPoseCatalog } from './pose/repository';
 import { normalizePoseGuide, POSE_CATEGORIES, POSE_CATEGORY_LABELS, type PoseCategory, type PoseNarrationSettings, type PoseScene } from './pose/types';
 import { validateScene } from './pose/validation';
 const PoseEditor = lazy(() => import('./pose/editor/PoseEditor').then(module => ({ default: module.PoseEditor })));
@@ -179,6 +179,12 @@ function GuestApp() {
   const [welcomeLogoSrc, setWelcomeLogoSrc] = useState('');
   const [step, setStep] = useState<GuestStep>('welcome');
   const [sessionMode, setSessionMode] = useState<SessionMode | null>(null);
+  useEffect(() => window.photoBooth.onPoseLibraryChanged(invalidateGuestPoseCatalog), []);
+  useEffect(() => {
+    if (step !== 'mode' && step !== 'people') return;
+    const idle = window.requestIdleCallback(() => { void loadGuestPoseCatalog(); });
+    return () => window.cancelIdleCallback(idle);
+  }, [step]);
   const modeTransitionRef = useRef(false);
   const pendingDesignRef = useRef<TemplateDesign | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -1267,7 +1273,7 @@ function GuestApp() {
     confirmPrintLockRef.current = false;
 
     try {
-      const rotation = guideEnabled ? new PoseRotation((await loadPhotoGuideCatalog()).poses, category) : null;
+      const rotation = guideEnabled ? new PoseRotation((await loadGuestPoseCatalog()).poses, category) : null;
       if (sessionRunRef.current !== runId) return;
       pendingDesignRef.current = null;
       setStep('intro');
@@ -1277,12 +1283,12 @@ function GuestApp() {
       await delay(100);
       if (sessionRunRef.current !== runId) return;
       const isActive = () => sessionRunRef.current === runId && !poseController.signal.aborted;
-      const connectCaptureCamera = async () => {
-        if (settings.canonEnabled) {
+      const connectCaptureCamera = async (forceRestart = false) => {
+        if (settings.canonEnabled && settings.cameraSource !== 'canon-usb') {
           const canon = await window.photoBooth.canonConnect();
           if (!canon.ok) throw new Error(canon.error || 'Could not connect to the Canon camera.');
         }
-        await startCamera('capture', { forceRestart: true, runId });
+        await startCamera('capture', { forceRestart: forceRestart || settings.cameraSource !== 'canon-usb', runId });
       };
       await recoverSessionStep(connectCaptureCamera, {
         isActive,
@@ -1307,7 +1313,7 @@ function GuestApp() {
         let poseResult: Parameters<PoseRotation['finish']>[0] | undefined;
         let reconnect = false;
         const capture = await recoverSessionStep(async () => {
-          if (reconnect) await connectCaptureCamera();
+          if (reconnect) await connectCaptureCamera(true);
           if (!isActive()) return;
           let guided = false;
           if (rotation && pose && poseGuideRef.current) {
@@ -1857,12 +1863,10 @@ function GuestApp() {
           <div className="style-card-grid">
             {selectableTemplates.map((layout) => {
               const count = activeDesigns.filter((design) => design.templateId === layout.id).length;
-              const shots = normalizePhotosToTake(layout.photosToTake, layout.photoWindows.length);
               return (
                 <KioskButton key={layout.id} className="style-card" onPress={() => chooseTemplate(layout.id)} disabled={count === 0}>
                   <TemplateGuestPreview layout={layout} />
                   <span>{layout.name.toUpperCase()}</span>
-                  <small>{shots} SHOT{shots === 1 ? '' : 'S'}</small>
                 </KioskButton>
               );
             })}

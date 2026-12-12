@@ -51,7 +51,7 @@ function sessionHarness({ recording = true, fun = false, cancelReaction = false 
       current() { return { id: `pose-${poseIndex}` }; }
       finish() { poseIndex++; }
     },
-    loadPhotoGuideCatalog: async () => ({ poses: [] }),
+    loadGuestPoseCatalog: async () => ({ poses: [] }),
     workflowForTemplate: () => ({ introMs: 10, shots: [
       { message: 'first', cameraBeforeMessageMs: 10, messageMs: 10, cameraBeforeCountdownMs: 10 },
       { message: 'second', cameraBeforeMessageMs: 10, messageMs: 10, cameraBeforeCountdownMs: 10 }

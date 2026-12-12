@@ -29,6 +29,11 @@ import type {
 
 const api = {
   listPoses: () => ipcRenderer.invoke('poses:list') as Promise<PoseCatalog>,
+  onPoseLibraryChanged: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('poses:changed', listener);
+    return () => { ipcRenderer.removeListener('poses:changed', listener); };
+  },
   savePose: (pose: PoseScene) => ipcRenderer.invoke('poses:save', pose) as Promise<PoseScene>,
   deletePose: (id: string) => ipcRenderer.invoke('poses:delete', id) as Promise<boolean>,
   exportPose: (pose: PoseScene) => ipcRenderer.invoke('poses:export', pose) as Promise<boolean>,
